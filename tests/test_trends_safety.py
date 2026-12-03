@@ -398,8 +398,8 @@ class SafetyTests(Fixture, unittest.TestCase):
         self.assertAlmostEqual((trends.parse_time(automatic_deadline) - self.now).total_seconds(), 1800)
         with self.assertRaises(CollectionDeferred):
             self.store.enqueue_job("taobao", "scheduled")
-        with self.assertRaises(CollectionDeferred):
-            self.store.enqueue_job("taobao", "check")
+        check = self.store.enqueue_job("taobao", "check")
+        self.assertEqual(check["reason"], "check")
         self.assertTrue(self.store.safety_status()["jd"]["can_scan"], "Taobao lease cooldown must not block JD")
 
         manual = self.store.enqueue_job("taobao", "manual")
@@ -427,7 +427,7 @@ class SafetyTests(Fixture, unittest.TestCase):
         self.assertEqual(guard["next_allowed_at"], before["next_allowed_at"])
         self.assertFalse(guard["can_scan"])
         self.assertFalse(guard["can_scan_manually"])
-        for reason in ("scheduled", "check", "manual"):
+        for reason in ("scheduled", "manual"):
             with self.subTest(reason=reason), self.assertRaises(CollectionDeferred):
                 self.store.enqueue_job("taobao", reason)
         with self.store._connection() as conn:
@@ -446,7 +446,7 @@ class SafetyTests(Fixture, unittest.TestCase):
         self.assertGreaterEqual(trends.parse_time(late["next_allowed_at"]), self.now + timedelta(hours=2))
         with self.store._connection() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM safety_events WHERE id=?", ("job:" + job["id"],)).fetchone()[0], 1)
-        for reason in ("scheduled", "check", "manual"):
+        for reason in ("scheduled", "manual"):
             with self.subTest(reason=reason), self.assertRaises(CollectionDeferred):
                 self.store.enqueue_job("taobao", reason)
 
@@ -458,7 +458,7 @@ class SafetyTests(Fixture, unittest.TestCase):
         self.assertEqual(guard["failures"], 1)
         self.assertFalse(guard["can_scan"])
         self.assertFalse(guard["can_scan_manually"])
-        for reason in ("scheduled", "check", "manual"):
+        for reason in ("scheduled", "manual"):
             with self.subTest(reason=reason), self.assertRaises(CollectionDeferred):
                 self.store.enqueue_job("taobao", reason)
 

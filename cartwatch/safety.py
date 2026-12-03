@@ -6,6 +6,7 @@ import json
 
 DEFAULT_LIMITS = {"min_gap_seconds": 900, "global_gap_seconds": 60, "daily_limit": 32}
 RISK_STATUSES = {"verification_required", "needs_login", "access_denied", "rate_limited", "adapter_unmatched"}
+CHECK_SITE_SIGNALS = RISK_STATUSES - {"adapter_unmatched"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS collection_safety (
  platform TEXT PRIMARY KEY, manual_hold INTEGER NOT NULL DEFAULT 0,
@@ -107,4 +108,4 @@ def record(conn, platform, event_id, status, now, retry_after_seconds=0):
                     WHERE platform=?""",
                  (bool(current["manual_hold"]) or hold, failures, reason, until, iso(now), manual_until, platform))
     result = json.dumps({"status": "failed", "cancelled": True, "message": "安全防护取消待领取任务：" + reason}, ensure_ascii=False)
-    conn.execute("UPDATE jobs SET status='failed',finished_at=?,result_json=? WHERE platform=? AND status='pending'", (iso(now), result, platform))
+    conn.execute("UPDATE jobs SET status='failed',finished_at=?,result_json=? WHERE platform=? AND status='pending' AND reason<>'check'", (iso(now), result, platform))

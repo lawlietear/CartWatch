@@ -280,6 +280,33 @@ class HttpIntegration(unittest.TestCase):
         self.assertTrue(self.request(f"/api/v1/jobs/{job['id']}/result", "POST", data)[1]["duplicate"])
         self.assertEqual(self.request("/api/v1/scan", "POST", {"platform": "jd", "mode": "invalid"})[0], 400)
 
+    def test_jd_check_runs_with_hold_backoff_budget_and_schedule_off(self):
+        self.store.collection_limits = {"min_gap_seconds": 900, "global_gap_seconds": 60, "daily_limit": 1}
+        failed = snapshot() | {"status": "adapter_unmatched", "coverage": "unknown", "expected_count": None,
+                               "items": [], "errors": ["未匹配京东购物车商品行"]}
+        self.roundtrip(failed)
+        before = self.request("/api/v1/safety")[1]["jd"]
+        self.assertTrue(before["manual_hold"] and before["next_allowed_at"])
+        self.assertEqual(before["scans_last_24h"], before["daily_limit"])
+        self.assertFalse(self.cfg.get()["scan_enabled"])
+        for payload in (failed | {"run_id": str(uuid.uuid4())}, snapshot()):
+            status, queued, _ = self.request("/api/v1/scan", "POST", {"platform": "jd", "mode": "check"})
+            self.assertEqual(status, 200, queued)
+            job = queued["job"]
+            claimed = self.request("/api/v1/jobs/claim", "POST", {"protocol": 3, "worker_id": "checker",
+                                  "platforms": [], "check_job_id": job["id"]})[1]["job"]
+            self.assertEqual(claimed["id"], job["id"])
+            status, result, _ = self.request(f"/api/v1/jobs/{job['id']}/result", "POST", payload)
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["status"], payload["status"])
+            self.assertEqual(result["checked"], len(payload["items"]))
+            self.assertEqual(result["accepted"], 0)
+        after = self.request("/api/v1/safety")[1]["jd"]
+        for key in ("manual_hold", "failures", "reason"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(self.request("/api/v1/items")[1]["items"], [])
+        self.assertEqual(self.request("/api/v1/scan", "POST", {"platform": "jd"})[0], 429)
+
 
 class SchedulesAndConfig(unittest.TestCase):
     def setUp(self):

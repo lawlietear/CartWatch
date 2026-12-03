@@ -50,6 +50,7 @@ table {border-collapse:collapse;width:100%;font-size:13px;}
 td {border-bottom:1px solid var(--line);padding:8px;vertical-align:top;overflow-wrap:anywhere;}
 tr:first-child {font-weight:650;}
 #acceptance .actions,#evidence .actions {flex-wrap:wrap;}
+[data-check-status]:empty {display:none;}
 #replay-result {max-height:500px;}
 .popup {width:350px;}
 .popup .addon-nav {padding:10px 16px;}

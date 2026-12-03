@@ -746,6 +746,31 @@ test("checks with no stable samples cannot be approved", async () => {
   }
 });
 
+test("check queues while a normal scan is active without invalidating it and reports verification", async () => {
+  const m = model({jobs:[job()]});
+  await boot(m);
+  assert.equal((await message(m, {type:"CW_CHECK", platform:"jd"})).ok, true);
+  const queued = await message(m, {type:"CW_APPROVALS"});
+  assert.equal(queued.pending[0].platform, "jd");
+  assert.equal(queued.platforms.jd.approved, true);
+  assert.equal(m.created.length, 1);
+  await result(m);
+  await settle(m);
+  assert.equal(m.created.length, 2);
+  assert.equal((await message(m, {type:"CW_APPROVALS"})).checking.phase, "collecting");
+  const active = m.chrome.storage.local.data.cw_active_job;
+  const tab = m.tabs.get(active.tabId);
+  tab.url = "https://cfe.m.jd.com/privatedomain/risk_handler/03101900/";
+  m.chrome.tabs.onUpdated.emit(tab.id, {status:"complete"});
+  await settle(m);
+  const state = await message(m, {type:"CW_APPROVALS"});
+  assert.deepEqual(state.pending, []);
+  assert.equal(state.platforms.jd.preview.status, "verification_required");
+  assert.match(state.platforms.jd.preview.errors[0], /人工验证/);
+  assert.equal(state.platforms.jd.preview.canApprove, false);
+  assert.equal(m.tabs.has(tab.id), true);
+});
+
 test("Taobao stable sample can be reviewed even when other products were skipped", async () => {
   const url = "https://cart.taobao.com/cart.htm";
   for (const rejected of [0, 1]) {

@@ -152,14 +152,32 @@ async function completeCheck(active, result) {
   const canReviewStableSubset = result.status === "partial";
   previews[active.job.platform] = {key: active.acceptanceKey, runId: active.runId,
     capturedAt: active.snapshot.captured_at, rulesVersion: RULESET_VERSION,
+    status: result.status ?? active.snapshot.status,
     samples: active.snapshot.items.slice(0, 10), errors: [...new Set(result.errors ?? active.snapshot.errors)].slice(0, 20),
     hasSkipped,
     canApprove: result.check === true && result.checked > 0 && result.checked === active.snapshot.items.length
       && result.rejected === 0 && (!hasSkipped || canReviewStableSubset)
       && ["ok", "partial"].includes(result.status)};
   await write(STORAGE.previews, previews);
-  const pending = await read(STORAGE.checkRequest);
-  if (pending?.id === active.job.id) await chrome.storage.local.remove(STORAGE.checkRequest);
+  await forgetCheck(active.job.id);
+}
+
+async function pendingChecks() {
+  const saved = await read(STORAGE.checkRequest);
+  return Array.isArray(saved) ? saved : saved ? [saved] : [];
+}
+async function saveChecks(checks) {
+  if (checks.length) await write(STORAGE.checkRequest, checks);
+  else await chrome.storage.local.remove(STORAGE.checkRequest);
+}
+async function forgetCheck(id) {
+  await saveChecks((await pendingChecks()).filter(check => check.id !== id));
+}
+async function failedCheck({platform, key, id}, message) {
+  const previews = await read(STORAGE.previews) || {};
+  previews[platform] = {key, capturedAt: new Date().toISOString(), samples: [], errors: [message], status: "failed", canApprove: false};
+  await write(STORAGE.previews, previews);
+  await forgetCheck(id);
 }
 
 async function closeOwned(active) {
@@ -183,6 +201,7 @@ async function clearActive(active, requiresReview = false) {
   } else {
     await chrome.storage.local.remove(STORAGE.active);
   }
+  if ((await pendingChecks()).length) guardedTick();
 }
 
 async function ensureFinishAlarm(active) {
@@ -215,7 +234,8 @@ async function upload(active, cfg) {
   await recordEvidence(active, cfg);
   // Persist the safety signal even after the price-result lease expires. An
   // offline local service must not make a captcha/429 disappear on restart.
-  if (RISK.has(active.snapshot.status) && !active.safetyRecorded) {
+  if (RISK.has(active.snapshot.status) && !active.safetyRecorded &&
+      (active.job.reason !== "check" || active.snapshot.status !== "adapter_unmatched")) {
     try {
       await api(cfg, `/api/v1/safety/${active.job.platform}/signal`, {method: "POST", body: {
         job_id: active.job.id, event_id: active.runId, status: active.snapshot.status,
@@ -233,19 +253,21 @@ async function upload(active, cfg) {
     const cancelled = active.snapshot.local_cancellation === "acceptance_changed";
     const requiresReview = active.defaultRules && !cancelled && (active.unrecognizedRows ||
       result.rejected > 0 || ((result.status ?? active.snapshot.status) === "partial" && !result.accepted));
-    if (active.job.reason === "check") {
+    const isCheck = active.job.reason === "check";
+    if (isCheck) {
       if (cancelled) {
-        if ((await read(STORAGE.checkRequest))?.id === active.job.id) await chrome.storage.local.remove(STORAGE.checkRequest);
+        await forgetCheck(active.job.id);
       } else {
         await completeCheck(active, result);
       }
     }
-    await last({status: cancelled ? "acceptance_required" : active.job.reason === "check" ? "check_complete" : result.status ?? active.snapshot.status,
+    await last({status: cancelled ? "acceptance_required" : isCheck && result.checked > 0 ? "check_complete" : result.status ?? active.snapshot.status,
       platform: active.job.platform, coverage: result.coverage ?? active.snapshot.coverage,
       count: active.job.reason === "check" ? active.snapshot.items.length : result.accepted ?? active.snapshot.items.length,
       errors: result.errors ?? active.snapshot.errors, result,
       message: cancelled ? active.snapshot.errors[0]
-        : active.job.reason === "check" ? "采集检查已完成，未写入价格历史；请到设置页核对并确认"
+        : isCheck ? result.checked > 0 ? "采集检查已完成，未写入价格历史；请到设置页核对并确认"
+          : (result.errors ?? active.snapshot.errors)[0] || "采集检查未获得可核验的商品样本"
         : requiresReview ? "默认规则遇到无法识别的商品。已提交可核验的结果，请在插件设置中运行采集检查。" : "本轮采集结果已提交"});
     if (active.job.reason !== "check" && !PRESERVE_TAB.has(active.snapshot.status)) await closeOwned(active);
     await clearActive(active, requiresReview);
@@ -253,9 +275,9 @@ async function upload(active, cfg) {
     // The persisted snapshot is an outbox. Retry the exact run_id after worker suspension/network failure.
     if ([400, 404, 409, 410, 422].includes(e.httpStatus) || !leaseValid(active.job)) {
       await last({status: "failed", platform: active.job.platform, message: "结果未被接受；本轮已结束，下轮会重新采集", error: safeError(e)});
+      if (active.job.reason === "check") await failedCheck({...active.job, key: active.acceptanceKey}, "采集检查结果未被接受：" + safeError(e));
       if (active.job.reason !== "check" && !PRESERVE_TAB.has(active.snapshot.status)) await closeOwned(active);
       await clearActive(active);
-      if ((await read(STORAGE.checkRequest))?.id === active.job.id) await chrome.storage.local.remove(STORAGE.checkRequest);
     } else {
       await last({status: "retry_pending", platform: active.job.platform, message: "提交暂未成功，保留本轮结果等待重试", error: safeError(e)});
     }
@@ -337,6 +359,7 @@ async function resume(active, cfg) {
   if (active.snapshot) { await upload(active, cfg); return; }
   if (!leaseValid(active.job)) {
     await last({status: "failed", platform: active.job.platform, message: "本轮任务租约已过期；不会重放旧任务"});
+    if (active.job.reason === "check") await failedCheck({...active.job, key: active.acceptanceKey}, "采集检查已超时，请重新试读");
     await closeOwned(active); await clearActive(active); return;
   }
   if (active.sessionId !== await sessionId()) {
@@ -352,7 +375,12 @@ async function resume(active, cfg) {
   }
   if (!active.tabId) {
     // Keep manual verification visible while the page loads later batches.
-    const tab = await chrome.tabs.create({url: CART_URLS[active.job.platform], active: true});
+    let tab;
+    try { tab = await chrome.tabs.create({url: CART_URLS[active.job.platform], active: true}); }
+    catch (e) {
+      if (active.job.reason !== "check") throw e;
+      await failActive(active, cfg, "failed", "无法打开购物车标签：" + safeError(e)); return;
+    }
     active.tabId = tab.id; active.phase = "navigating";
     await write(STORAGE.active, active);
   }
@@ -370,7 +398,13 @@ async function resume(active, cfg) {
   const injection = chrome.scripting.executeScript({target: {tabId: active.tabId}, files: ["extractor.js", "stability.js", "evidence.js", "content.js"]});
   if (active.finalizeAt) {
     if (await withinTabTime(injection, TAB_START_TIMEOUT_MS) === null) return;
-  } else await injection;
+  } else {
+    try { await injection; }
+    catch (e) {
+      if (active.job.reason !== "check") throw e;
+      await failActive(active, cfg, "failed", "无法读取购物车页面：" + safeError(e)); return;
+    }
+  }
   active.phase = "collecting";
   await write(STORAGE.active, active);
   const start = chrome.tabs.sendMessage(active.tabId, {type: "CW_COLLECT", jobId: active.job.id, runId: active.runId,
@@ -378,7 +412,12 @@ async function resume(active, cfg) {
     earlyFinish: Boolean(active.finalizeAt),
     jobDiagnostics: Boolean(active.jobDiagnostics),
     regionKey: cfg.regionKey, mode: active.job.reason === "check" ? "check" : "scan"});
-  const accepted = await (active.finalizeAt ? withinTabTime(start, TAB_START_TIMEOUT_MS) : start);
+  let accepted;
+  try { accepted = await (active.finalizeAt ? withinTabTime(start, TAB_START_TIMEOUT_MS) : start); }
+  catch (e) {
+    if (active.job.reason !== "check") throw e;
+    await failActive(active, cfg, "failed", "无法启动购物车试读：" + safeError(e)); return;
+  }
   if (active.finalizeAt && accepted === null) return;
   if (!accepted?.accepted) await failActive(active, cfg, "failed", "页面采集器未接受本轮任务，请重新扫描");
 }
@@ -391,16 +430,18 @@ async function tick() {
   let active = await read(STORAGE.active);
   if (active) { await resume(active, cfg); return; }
   const gates = await approvalState(cfg);
-  let check = await read(STORAGE.checkRequest);
-  if (check && (check.key !== gates[check.platform]?.key || Date.parse(check.expires_at) <= Date.now())) {
-    await chrome.storage.local.remove(STORAGE.checkRequest); check = null;
+  const checks = await pendingChecks();
+  for (const pending of checks) {
+    if (pending.key !== gates[pending.platform]?.key) await forgetCheck(pending.id);
+    else if (Date.parse(pending.expires_at) <= Date.now()) await failedCheck(pending, "采集检查等待超过时限，请重新试读");
   }
+  const [check] = await pendingChecks();
   const platforms = Object.keys(gates).filter(p => gates[p].approved && gates[p].ready);
   const reply = await api(cfg, "/api/v1/jobs/claim", {method: "POST", body: {worker_id: await workerId(), protocol: 3,
     platforms, ruleset_digest: RULESET_DIGEST, ...(check ? {check_job_id: check.id} : {})}});
   if (reply.protocol !== 3) throw new Error("请先将本地服务更新到0.3.0；旧服务不支持隔离检查");
   if (!reply.job) {
-    if (check) await last({status: "check_pending", platform: check.platform, message: "采集检查等待领取；仍遵守串行、冷却和每日预算"});
+    if (check) await last({status: "check_pending", platform: check.platform, message: "检查已受理，等待当前浏览器任务结束"});
     else if (!platforms.length && !(await read(STORAGE.last))?.platform) {
       if (Object.values(gates).some(gate => gate.approved && !gate.ready)) {
         await last({status: "awaiting_login_confirmation", message: "登录后点击对应平台的扫描按钮，即可按已有计划采集。"});
@@ -411,6 +452,7 @@ async function tick() {
   const job = reply.job;
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(job.id || "") || !CART_URLS[job.platform] || !leaseValid(job)) throw new Error("本地服务返回无效或过期任务");
   if (job.reason === "check" ? job.id !== check?.id : !platforms.includes(job.platform)) throw new Error("任务未通过采集验收门槛");
+  if (job.reason === "check") await revoke(job.platform);
   const leaseEnd = Date.parse(job.lease_until);
   const scheduled = job.reason === "scheduled";
   active = {job, acceptanceKey: gates[job.platform].key, rulesVersion: RULESET_VERSION, runId: crypto.randomUUID(), sessionId: await sessionId(), configurationKey: await configurationKey(cfg), startedAt: Date.now(),
@@ -577,7 +619,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   serial(async () => {
-    if (message.type === "CW_APPROVALS") return {ok: true, platforms: await approvalState(await config()), pending: await read(STORAGE.checkRequest)};
+    if (message.type === "CW_APPROVALS") {
+      const active = await read(STORAGE.active);
+      const recent = active?.job.reason === "check" ? await read(STORAGE.last) : null;
+      const checking = active?.job.reason === "check" ? {platform: active.job.platform, phase: active.phase,
+        message: ["retry_pending", "safety_pending", "configuration_error"].includes(recent?.status) ? recent.message : null} : null;
+      return {ok: true, platforms: await approvalState(await config()), pending: await pendingChecks(), checking};
+    }
     if (message.type === "CW_EVIDENCE") {
       const records = CartWatchEvidence.prune(await read(STORAGE.evidence));
       await write(STORAGE.evidence, records);
@@ -586,7 +634,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.type === "CW_EVIDENCE_CLEAR") { await chrome.storage.local.remove(STORAGE.evidence); return {ok: true}; }
     if (["CW_APPROVE", "CW_REVOKE", "CW_CHECK"].includes(message.type)) {
       if (!CART_URLS[message.platform]) throw new Error("平台无效");
-      if (await read(STORAGE.active)) throw new Error("请等待当前采集或结果提交结束");
+      if (message.type !== "CW_CHECK" && await read(STORAGE.active)) throw new Error("请等待当前采集或结果提交结束");
       const cfg = await config();
       if (!cfg.token) throw new Error("请先保存配对设置");
       const state = (await approvalState(cfg))[message.platform];
@@ -597,15 +645,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         approvals[message.platform] = {key: state.key, approvedAt: new Date().toISOString(), runId: message.runId};
         await write(STORAGE.approvals, approvals); return {ok: true};
       }
-      if (await read(STORAGE.checkRequest)) throw new Error("已有采集检查等待执行；请等待完成或过期");
+      const checks = await pendingChecks();
       const health = await api(cfg, "/api/v1/state");
       if (health.extension_protocol !== 3) throw new Error("请先更新本地服务到0.3.0，再运行隔离采集检查");
       const queued = await api(cfg, "/api/v1/scan", {method: "POST", body: {platform: message.platform, mode: "check"}});
       if (queued.job?.reason !== "check") throw new Error("本地服务未创建隔离检查任务，请确认已升级");
-      await revoke(message.platform);
-      const previews = await read(STORAGE.previews) || {}; delete previews[message.platform]; await write(STORAGE.previews, previews);
-      await write(STORAGE.checkRequest, {id: queued.job.id, platform: message.platform, key: state.key, expires_at: queued.job.expires_at});
-      await tick(); return {ok: true};
+      await saveChecks([...checks.filter(check => check.platform !== message.platform),
+        {id: queued.job.id, platform: message.platform, key: state.key, expires_at: queued.job.expires_at}]);
+      if (!await read(STORAGE.active)) await tick();
+      return {ok: true};
     }
     if (message.type === "CW_STATUS") {
       const cfg = await config();

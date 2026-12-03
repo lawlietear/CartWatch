@@ -85,18 +85,22 @@ class QualityTests(Fixture, unittest.TestCase):
         self.assertIsNotNone(self.store.claim_job("check", [], job["id"]))
         self.assertIsNone(self.store.claim_job("check", ["jd"]))
 
-    def test_pending_schedule_can_become_explicit_check_not_cancelled_by_schedule_toggle(self):
+    def test_check_is_separate_from_pending_schedule_and_survives_schedule_toggle(self):
         job = self.store.enqueue_job("jd", "scheduled")
         check = self.store.enqueue_job("jd", "check")
-        self.assertEqual(check["id"], job["id"])
+        self.assertNotEqual(check["id"], job["id"])
         self.assertEqual(check["reason"], "check")
-        self.assertEqual(self.store.cancel_pending_scheduled(["jd"]), 0)
-        with self.assertRaises(ValueError): self.store.enqueue_job("jd", "manual")
+        self.assertEqual(self.store.cancel_pending_scheduled(["jd"]), 1)
+        self.assertEqual(self.store.claim_job("checker", [], check["id"])["id"], check["id"])
 
-    def test_running_scan_cannot_be_reclassified_as_check(self):
-        self.store.enqueue_job("jd")
+    def test_check_queues_during_running_scan_without_reclassifying_it(self):
+        scan = self.store.enqueue_job("jd")
         self.store.claim_job("worker", ["jd"])
-        with self.assertRaises(ValueError): self.store.enqueue_job("jd", "check")
+        check = self.store.enqueue_job("jd", "check")
+        self.assertNotEqual(check["id"], scan["id"])
+        self.assertIsNone(self.store.claim_job("checker", [], check["id"]))
+        self.store.finish_job(scan["id"], self.snapshot())
+        self.assertEqual(self.store.claim_job("checker", [], check["id"])["id"], check["id"])
 
     def test_claim_filters_prevent_unapproved_platform(self):
         self.store.enqueue_job("jd"); tb = self.store.enqueue_job("taobao")

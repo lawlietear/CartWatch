@@ -86,7 +86,7 @@ class OperationsHTTP(unittest.TestCase):
             deadline=datetime.fromisoformat(automatic_deadline.replace('Z','+00:00'))
             self.assertAlmostEqual((deadline-now[0]).total_seconds(),1800)
             status,check,_=self.request('/api/v1/scan','POST',{'platform':'taobao','mode':'check'})
-            self.assertEqual(status,429);self.assertEqual(check['code'],'collection_deferred')
+            self.assertEqual(status,200);self.assertEqual(check['job']['reason'],'check')
             with self.assertRaises(ValueError):self.store.enqueue_job('taobao','scheduled')
 
             status,manual,_=self.request('/api/v1/scan','POST',{'platform':'taobao'})
@@ -109,7 +109,7 @@ class OperationsHTTP(unittest.TestCase):
             self.assertEqual(after['next_allowed_at'],automatic_deadline)
             self.assertFalse(after['can_scan'])
             self.assertTrue(after['can_scan_manually'])
-            self.assertEqual(self.request('/api/v1/scan','POST',{'platform':'taobao','mode':'check'})[0],429)
+            self.assertEqual(self.request('/api/v1/scan','POST',{'platform':'taobao','mode':'check'})[0],200)
             with self.assertRaises(ValueError):self.store.enqueue_job('taobao','scheduled')
 
 

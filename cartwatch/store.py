@@ -810,7 +810,7 @@ class Store:
 
     @staticmethod
     def _expire_jobs(conn: sqlite3.Connection, now: str) -> None:
-        for row in conn.execute("SELECT id,platform FROM jobs WHERE status='running' AND lease_until<=?", (now,)).fetchall():
+        for row in conn.execute("SELECT id,platform FROM jobs WHERE status='running' AND reason<>'check' AND lease_until<=?", (now,)).fetchall():
             status = "lease_expired" if row["platform"] == "taobao" else "failed"
             safety.record(conn, row["platform"], "job:" + row["id"], status, _datetime(now))
         conn.execute("""UPDATE jobs SET status='expired',finished_at=?
@@ -833,23 +833,18 @@ class Store:
             now_dt = _utcnow()
             now = _iso(now_dt)
             self._expire_jobs(conn, now)
-            row = conn.execute("SELECT * FROM jobs WHERE platform=? AND status IN ('pending','running') ORDER BY created_at LIMIT 1", (platform,)).fetchone()
+            row = conn.execute("""SELECT * FROM jobs WHERE platform=? AND (reason='check')=?
+                AND status IN ('pending','running') ORDER BY created_at LIMIT 1""", (platform, reason == "check")).fetchone()
             if row:
-                if reason == "check" and row["reason"] != "check":
-                    if row["status"] == "running":
-                        raise ValueError("请等待当前采集结束后再运行采集检查")
-                    conn.execute("UPDATE jobs SET reason='check' WHERE id=?", (row["id"],))
-                    row = conn.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
-                elif reason != "check" and row["reason"] == "check":
-                    raise ValueError("当前有采集检查等待执行，请先完成检查")
                 if reason == "manual" and row["status"] == "pending" and row["reason"] == "scheduled":
                     conn.execute("UPDATE jobs SET reason='manual' WHERE id=?", (row["id"],))
                     row = conn.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
                 return self._job(row)
-            guard = safety.state(conn, platform, now_dt, self.collection_limits, job_reason=reason)
-            if not guard["can_scan"]:
-                conn.commit()  # Preserve expiry/safety updates before reporting deferral.
-                raise safety.CollectionDeferred(guard)
+            if reason != "check":
+                guard = safety.state(conn, platform, now_dt, self.collection_limits, job_reason=reason)
+                if not guard["can_scan"]:
+                    conn.commit()  # Preserve expiry/safety updates before reporting deferral.
+                    raise safety.CollectionDeferred(guard)
             job_id = str(uuid.uuid4())
             conn.execute("INSERT INTO jobs(id,platform,reason,status,created_at,expires_at) VALUES (?,?,?,'pending',?,?)", (
                 job_id, platform, reason, now, _iso(now_dt + timedelta(minutes=15))))
@@ -901,9 +896,9 @@ class Store:
             if conn.execute("SELECT 1 FROM jobs WHERE status='running'").fetchone():
                 return None
             row = next((candidate for candidate in conn.execute("SELECT * FROM jobs WHERE status='pending' ORDER BY created_at,rowid")
-                        if permitted(candidate) and safety.state(
+                        if permitted(candidate) and (candidate["reason"] == "check" or safety.state(
                             conn, candidate["platform"], now_dt, self.collection_limits,
-                            job_reason=candidate["reason"])["can_scan"]), None)
+                            job_reason=candidate["reason"])["can_scan"])), None)
             if row is None:
                 return None
             conn.execute("UPDATE jobs SET status='running',worker_id=?,lease_until=? WHERE id=?", (
@@ -943,8 +938,7 @@ class Store:
                           "alerts_created": 0, "status": "failed", "coverage": "unknown",
                           "errors": prepared["errors"], "message": prepared["errors"][0] if prepared["errors"] else "本轮因采集验收变化取消"}
             elif row["reason"] == "check":
-                # Checks exercise the same validators and safety budgets, but do
-                # not create items, price observations, minima or alert events.
+                # Checks exercise the same validators without creating price history or alerts.
                 if len(prepared["rows"]) > 10:
                     raise ValueError("采集检查最多允许10件商品")
                 result = {"run_id": prepared["run_id"], "duplicate": False, "check": True,
@@ -960,7 +954,7 @@ class Store:
             outcome = result["status"]
             if outcome == "partial" and result.get("checked", result["accepted"]) == 0:
                 outcome = "failed"
-            if not result.get("cancelled"):
+            if not result.get("cancelled") and (row["reason"] != "check" or outcome in safety.CHECK_SITE_SIGNALS):
                 safety.record(conn, row["platform"], "job:" + job_id, outcome, _datetime(now))
             return result
 
@@ -1040,7 +1034,8 @@ class Store:
             job = conn.execute("SELECT * FROM jobs WHERE id=? AND platform=?", (job_id, platform)).fetchone()
             if job is None or job["lease_until"] is None:
                 raise ValueError("安全信号必须来自已领取的真实任务")
-            safety.record(conn, platform, "job:" + job_id, status, _utcnow(), retry_after_seconds)
+            if job["reason"] != "check" or status in safety.CHECK_SITE_SIGNALS:
+                safety.record(conn, platform, "job:" + job_id, status, _utcnow(), retry_after_seconds)
             return safety.state(conn, platform, _utcnow(), self.collection_limits)
 
     def resume_platform(self, platform: str) -> dict:

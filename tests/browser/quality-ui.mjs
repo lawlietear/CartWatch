@@ -205,14 +205,14 @@ try{
   const cfg={baseUrl:'http://127.0.0.1:8766',token:'t'.repeat(43),accountKey:'personal',regionKey:'jinan',selectors:{jd:{},taobao:{}}};
   window.__cfg=cfg;window.__checks=0;window.__messages=[];
   window.__gates={jd:{key:'key',approved:false,mode:null,preview:{key:'key',runId:'run',capturedAt:new Date().toISOString(),samples:[item],errors:[],canApprove:true}},taobao:{key:'other',approved:true,mode:'default',preview:null}};
-  window.__pending=null;
+  window.__pending=[];window.__checking=null;
   window.chrome={storage:{local:{async get(){return {cw_config:window.__cfg};}}},runtime:{async sendMessage(m){
    window.__messages.push(m);
-   if(m.type==='CW_APPROVALS')return {ok:true,platforms:structuredClone(window.__gates),pending:window.__pending};
+   if(m.type==='CW_APPROVALS')return {ok:true,platforms:structuredClone(window.__gates),pending:window.__pending,checking:window.__checking};
    if(m.type==='CW_APPROVE'){window.__gates[m.platform].approved=true;return {ok:true};}
    if(m.type==='CW_DEFAULT_SCAN'){window.__gates[m.platform]={...window.__gates[m.platform],approved:true,mode:'default'};return {ok:true};}
    if(m.type==='CW_REVOKE'){window.__gates[m.platform].approved=false;return {ok:true};}
-   if(m.type==='CW_CHECK'){window.__checks++;window.__pending={id:'check',platform:m.platform};return {ok:true};}
+   if(m.type==='CW_CHECK'){window.__checks++;window.__pending=[{id:'check',platform:m.platform}];return {ok:true};}
    if(m.type==='CW_SCAN')return {ok:true};
    if(m.type==='CW_EVIDENCE')return {ok:true,records:[sample]};
    if(m.type==='CW_CONFIG_SAVE'){window.__cfg=m.config;return {ok:true};}
@@ -254,9 +254,22 @@ try{
  assert.equal(await page.evaluate(()=>window.__messages.some(m=>m.type==='CW_CONFIG_SAVE')),false);
  pass('配对校验失败时保留当前设置');
  await page.locator('#region-key').fill('unsaved');await page.getByRole('button',{name:'运行采集检查'}).first().click();
- await page.waitForFunction(()=>document.querySelector('#approval-status').textContent.includes('先保存'));
+ await page.getByText('设置有未保存修改，请先保存后再检查或批准').waitFor();
  assert.equal(await page.evaluate(()=>window.__checks),0);await page.locator('#region-key').fill('jinan');
  pass('未保存配置不能错误地运行旧配置检查');
+ const checkFeedback=page.locator('[data-check-status=jd]');
+ await page.locator('[data-platform=jd]').getByRole('button',{name:'运行采集检查'}).click();
+ await checkFeedback.getByText('检查已受理，等待当前采集结束。',{exact:true}).waitFor();
+ await page.evaluate(()=>window.__checking={platform:'jd',phase:'collecting'});
+ await checkFeedback.getByText('正在读取商品样本…',{exact:true}).waitFor();
+ await page.evaluate(()=>{
+  window.__pending=[];window.__checking=null;
+  window.__gates.jd.preview={status:'verification_required',samples:[],errors:['页面要求人工验证，请在保留的标签处理'],canApprove:false};
+ });
+ await checkFeedback.getByText('页面要求人工验证，请在保留的标签处理',{exact:true}).waitFor();
+ assert.equal(await page.locator('[data-platform=jd]').getByRole('button',{name:'运行采集检查'}).isEnabled(),true);
+ assert.equal(await page.locator('[data-platform=jd]').getByRole('button',{name:'核对无误，批准并扫描'}).count(),0);
+ pass('京东检查按钮旁显示立即受理、读取中和验证失败，并可再次检查');
  await page.locator('#evidence summary').click();
  await page.locator('#import-evidence').setInputFiles({name:'fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema:1,records:[sample]}))});
  await page.waitForFunction(()=>document.querySelector('#evidence-status').textContent.includes('已导入1条'));

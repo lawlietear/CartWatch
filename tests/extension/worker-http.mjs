@@ -138,6 +138,25 @@ try{
  const taobaoItem=(await api('items')).items.find(item=>item.platform==='taobao');assert(taobaoItem);
  assert.equal((await api('items/'+taobaoItem.id+'/history')).observations.length,1);
  console.log('PASS: built-in Taobao schedule still uses the existing foreground checkpoint and partial-result path');
+
+ assert.equal((await message({type:'CW_SCAN',platform:'jd'})).ok,true);
+ await finish({status:'adapter_unmatched',coverage:'unknown',expected_count:null,items:[],errors:['未匹配京东商品行']});
+ await api('config','PATCH',{scan_enabled:false});
+ const held=(await api('safety')).jd;
+ assert.equal(held.manual_hold,true);assert.ok(held.next_allowed_at);
+ assert.equal((await message({type:'CW_CHECK',platform:'jd'})).ok,true);
+ const check=local.data.cw_active_job;
+ assert.equal(check.job.reason,'check');assert.equal(check.job.platform,'jd');
+ assert.equal((await message({type:'CW_APPROVALS'})).checking.phase,'collecting');
+ await finish({status:'partial',coverage:'unknown',expected_count:null,items:[row],errors:[]});
+ const checkState=(await message({type:'CW_APPROVALS'})).platforms.jd;
+ assert.equal(checkState.preview.samples.length,1);assert.equal(checkState.preview.canApprove,true);assert.equal(checkState.approved,false);
+ const checked=(await api('state')).jobs.find(job=>job.id===check.job.id);
+ assert.equal(checked.result.checked,1);assert.equal(checked.result.accepted,0);
+ assert.equal((await api('safety')).jd.manual_hold,true);
+ assert.equal((await rawApi('scan','POST',{platform:'jd'})).status,429);
+ assert.equal((await api('items')).items.length,217);
+ console.log('PASS: explicit JD check reaches a real HTTP lease while hold/backoff are active and scheduling is off; no prices are written');
  console.log('PASS: service-worker + isolated real HTTP/SQLite ingestion; no real browser profile or shopping site');
 }finally{
  if(service.exitCode===null){const stopped=once(service,'exit');service.kill('SIGTERM');const timer=setTimeout(()=>service.kill('SIGKILL'),3000);await stopped;clearTimeout(timer);}
