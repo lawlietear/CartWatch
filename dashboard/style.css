@@ -193,9 +193,11 @@ th,td {padding:10px 14px;border-bottom:1px solid var(--line);}
 .trend-controls label {display:grid;gap:4px;font-size:12px;color:var(--muted);}
 .trend-controls :is(input,select,button) {font-size:13px;}
 #trend-summary {margin:16px 0 6px;font-size:14px;}
+#chart {position:relative;}
 #chart svg {display:block;width:100%;height:auto;}
 #chart svg text {fill:var(--muted);}
 .chart-point {fill:var(--accent);}
+.chart-point.is-active {stroke:var(--accent);stroke-width:2;fill:white;vector-effect:non-scaling-stroke;}
 .chart-line {stroke:var(--accent);}
 .chart-grid {stroke:var(--line-strong);}
 .chart-empty {padding:20px;color:var(--muted);}
@@ -605,6 +607,7 @@ footer {margin:24px 0 12px;padding:12px 0;border-top:1px solid var(--line);font-
 .trace-tip time,.trace-tip small {font-size:11px;color:var(--muted);}
 .trace-tip b {text-align:right;}
 .trace-tip small {grid-column:1/-1;}
+.chart-tip {bottom:auto;right:auto;width:max-content;max-width:calc(100% - 8px);white-space:normal;}
 #axis-long-range {width:auto;max-width:150px;min-width:0;padding:3px 5px;margin-left:2px;border:0;border-left:1px solid var(--line);border-radius:3px;font-size:12px;color:var(--muted);background:transparent;cursor:pointer;}
 #axis-long-range.selected {background:var(--accent);color:white;}
 #axis-long-range option {background:white;color:var(--ink);}

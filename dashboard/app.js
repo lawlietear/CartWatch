@@ -1231,7 +1231,8 @@ function problemRecord(problem,expanded){
   const outcomes={partial:'覆盖不足',lease_expired:'领取后回传超时',unclaimed:'等待领取超时',failed:'采集失败',
     needs_login:'需要登录',verification_required:'需要人工验证',adapter_unmatched:'页面适配失败',
     rate_limited:'平台限频',access_denied:'平台拒绝访问'};
-  const phases={first_sample:'首次观察',waiting_more:'等待后续商品',deadline:'提前收尾',complete:'全车双帧核验完成'};
+  const phases={first_sample:'首次观察',first_advance:'首次实际滚动',batch_arrived:'首次发现新增商品行',
+    waiting_more:'等待后续商品',deadline:'提前收尾',complete:'全车双帧核验完成'};
   const roots={document:'页面',list:'购物车列表',ancestor:'商品行外层',unknown:'未知'};
   const positions={top:'顶部',middle:'中间',bottom:'底部',unknown:'未知'};
   const visibility={visible:'可见',hidden:'隐藏',prerender:'预渲染'};
@@ -1383,16 +1384,20 @@ async function showHistory(item, row, button, hours){
 }
 function plotTrend(data){
   const chart=$('chart');
+  const restoreFocus=chart.contains(document.activeElement);
+  const selectedAt=restoreFocus?chart.querySelector('.chart-tip:not([hidden]) time')?.dateTime:null;
   chart.replaceChildren();
   const points=data.buckets.filter(b=>b.sample_count);
   if(!points.length){chart.append(el('p','chart-empty','所选区间没有有效采样。'));return;}
   const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
   const width=Math.max(260,chart.clientWidth||720),x0=62,x1=width-16;
-  svg.setAttribute('viewBox',`0 0 ${width} 230`);svg.setAttribute('role','img');svg.setAttribute('aria-label','当前规格及购买条件的价格变化');
+  svg.setAttribute('viewBox',`0 0 ${width} 230`);svg.setAttribute('role','img');svg.setAttribute('tabindex','0');
+  svg.setAttribute('aria-label','当前规格及购买条件的价格变化，按左右方向键查看采样');
   const prices=points.map(b=>b.close_fen),lo=Math.min(...prices),hi=Math.max(...prices),span=hi-lo||100;
   const start=Date.parse(data.start),duration=Math.max(1,Date.parse(data.end)-start);
   const position=b=>[x0+(Date.parse(b.last_at)-start)/duration*(x1-x0),hi===lo?105:165-(b.close_fen-lo)/span*120];
   for(const y of [45,105,165]){const grid=document.createElementNS(ns,'path');grid.setAttribute('d',`M${x0} ${y} H${x1}`);grid.setAttribute('class','chart-grid');grid.setAttribute('stroke-dasharray','3 5');svg.append(grid);}
+  const markers=[];
   let previous=null;
   for(const b of data.buckets){
     if(!b.sample_count){previous=null;continue;}
@@ -1403,7 +1408,9 @@ function plotTrend(data){
       svg.append(line);
     }
     const circle=document.createElementNS(ns,'circle');circle.setAttribute('cx',x);circle.setAttribute('cy',y);circle.setAttribute('r',4);circle.setAttribute('class','chart-point');
-    const title=document.createElementNS(ns,'title');title.textContent=date(b.last_at)+' '+money(b.close_fen)+' · 本段'+b.sample_count+'次';circle.append(title);svg.append(circle);previous=b;
+    svg.append(circle);
+    markers.push({bucket:b,circle,x,y});
+    previous=b;
   }
   const labelDate=duration>=90*86400000
     ? value=>new Date(value).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'})
@@ -1411,7 +1418,53 @@ function plotTrend(data){
   for(const [text,x,y,anchor]of [[money(hi),3,26,'start'],[hi===lo?'':money(lo),3,185,'start'],[labelDate(data.start),x0,215,'start'],[labelDate(data.end),x1,215,'end']]){
     const label=document.createElementNS(ns,'text');label.setAttribute('x',x);label.setAttribute('y',y);label.setAttribute('font-size',12);label.setAttribute('text-anchor',anchor);label.textContent=text;svg.append(label);
   }
-  chart.append(svg);
+  const tip=el('div','trace-tip chart-tip');
+  tip.setAttribute('role','status');tip.hidden=true;
+  chart.append(svg,tip);
+  let active=-1;
+  function showPoint(index){
+    if(index===active)return;
+    markers[active]?.circle.classList.remove('is-active');
+    active=index;
+    tip.hidden=index<0;
+    if(tip.hidden)return;
+    const {bucket,circle,x,y}=markers[index];
+    circle.classList.add('is-active');
+    const time=el('time',null,date(bucket.last_at));time.dateTime=bucket.last_at;
+    tip.replaceChildren(time,el('b',null,money(bucket.close_fen)));
+    const change=bucket.change_fen?' · 较上一相邻段 '+signedMoney(bucket.change_fen):'';
+    tip.append(el('small',null,'本段 '+bucket.sample_count+' 次采样'+change));
+    const chartWidth=chart.getBoundingClientRect().width,scale=svg.getBoundingClientRect().width/width;
+    const tipBox=tip.getBoundingClientRect();
+    tip.style.left=Math.max(4,Math.min(chartWidth-tipBox.width-4,x*scale-tipBox.width/2))+'px';
+    tip.style.top=Math.max(0,y*scale-tipBox.height-10)+'px';
+  }
+  function showNearest(event){
+    const bounds=svg.getBoundingClientRect(),scale=bounds.width/width;
+    let nearest=-1, distanceLimit=18**2;
+    for(const [index,{x,y}] of markers.entries()){
+      const distance=(x*scale+bounds.left-event.clientX)**2+(y*scale+bounds.top-event.clientY)**2;
+      if(distance>distanceLimit)continue;
+      distanceLimit=distance;nearest=index;
+    }
+    showPoint(nearest);
+  }
+  svg.addEventListener('pointermove',event=>{if(event.pointerType!=='touch')showNearest(event);});
+  svg.addEventListener('pointerleave',event=>{if(event.pointerType!=='touch')showPoint(-1);});
+  svg.addEventListener('click',showNearest);
+  svg.addEventListener('focus',()=>{if(active<0)showPoint(markers.length-1);});
+  svg.addEventListener('blur',()=>showPoint(-1));
+  svg.addEventListener('keydown',event=>{
+    if(!['ArrowLeft','ArrowRight','Escape'].includes(event.key))return;
+    event.preventDefault();
+    if(event.key==='Escape'){showPoint(-1);return;}
+    const next=active<0?markers.length-1:active+(event.key==='ArrowRight'?1:-1);
+    showPoint(Math.max(0,Math.min(markers.length-1,next)));
+  });
+  if(restoreFocus){
+    svg.focus({preventScroll:true});
+    showPoint(markers.findIndex(({bucket})=>bucket.last_at===selectedAt));
+  }
 }
 async function loadTrend(){
   if(!trendItem||!token)return;

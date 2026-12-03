@@ -39,16 +39,16 @@ try{
  const malicious={...sample,frames:[{tag:'div',attrs:{onclick:'window.__attack=1',style:'background:url(https://bad.test)'},children:[{tag:'img',attrs:{src:'https://bad.test'}},{tag:'script',children:[{text:'window.__attack=1'}]}]},null]};
  await page.evaluate(async sample=>replaySample(sample),malicious);assert.deepEqual(requests,[]);assert.equal(await page.evaluate(()=>window.__attack),undefined);
  pass('导入恶意样本不能执行脚本、加载外部资源或跳转');
- async function collect(html,setup,mode='scan',{platform='jd',budget=18000,overrides={},simulatedMs=0,earlyFinish=false,finalizeAtMs=0,jdModern=false}={}){
+ async function collect(html,setup,mode='scan',{platform='jd',budget=18000,overrides={},simulatedMs=0,earlyFinish=false,finalizeAtMs=0,jdModern=false,jobDiagnostics=false}={}){
   await page.goto('about:blank');await page.setContent(html);await libraries();
   await page.evaluate(()=>{window.__result=null;window.__progress=null;window.__progresses=[];window.__messages=[];window.chrome={runtime:{id:'fixture',onMessage:{addListener(fn){window.__listener=fn;}},async sendMessage(m){window.__messages.push(m);if(m.type==='CW_PROGRESS'){window.__progress=structuredClone(m.payload);window.__progresses.push(structuredClone(m.payload));}if(m.type==='CW_RESULT')window.__result=m.payload;return {ok:true};}}};});
   const cartUrl=platform==='taobao'?'https://cart.taobao.com/cart.htm':jdModern?'https://cart.jd.hk/cart_index':'https://cart.jd.com/cart_index';
   await page.addScriptTag({content:'(function(location){'+src('content.js')+'})(new URL('+JSON.stringify(cartUrl)+'));'});
   if(setup)await setup(page);
-  await page.evaluate(({mode,platform,budget,overrides,earlyFinish,jdModern})=>{
+  await page.evaluate(({mode,platform,budget,overrides,earlyFinish,jdModern,jobDiagnostics})=>{
     const selectors=platform==='jd'&&!jdModern?{price:['.p-price strong'],priceContext:['.p-price strong']}:overrides;
-    window.__listener({type:'CW_COLLECT',jobId:'test',runId:'test',platform,selectors,regionKey:'default',deadline:Date.now()+budget,mode,earlyFinish},{id:'fixture'},()=>{});
-  },{mode,platform,budget,overrides,earlyFinish,jdModern});
+    window.__listener({type:'CW_COLLECT',jobId:'test',runId:'test',platform,selectors,regionKey:'default',deadline:Date.now()+budget,mode,earlyFinish,jobDiagnostics},{id:'fixture'},()=>{});
+  },{mode,platform,budget,overrides,earlyFinish,jdModern,jobDiagnostics});
   if(finalizeAtMs){
     await page.clock.runFor(finalizeAtMs);
     const finalized=await page.evaluate(()=>new Promise(resolve=>window.__listener({type:'CW_FINALIZE',runId:'test'},{id:'fixture'},resolve)));
@@ -303,9 +303,14 @@ try{
    +'<div class="_infiniteScroll_center_fixture" style="min-height:1800px">'+modernRow('123')+'</div>';
  data=await collect(modernCart,async page=>{
    await page.evaluate(next=>setTimeout(()=>document.querySelector('._infiniteScroll_center_fixture').insertAdjacentHTML('beforeend',next),1400),modernRow('456'));
- },'scan',{jdModern:true,simulatedMs:10000});
+ },'scan',{jdModern:true,jobDiagnostics:true,simulatedMs:10000});
  assert.deepEqual(data.items.map(row=>row.product_id),['123','456']);
  assert.equal(data.coverage,'complete');assert.deepEqual(data.errors,[]);
+ const earlyJdPhases=await page.evaluate(()=>window.__messages.filter(m=>m.type==='CW_DIAGNOSTICS').map(m=>m.sample));
+ const earlyGrowth=earlyJdPhases.findIndex(sample=>sample.phase==='batch_arrived');
+ const earlyAdvance=earlyJdPhases.findIndex(sample=>sample.phase==='first_advance');
+ assert.equal(earlyJdPhases[earlyGrowth]?.rows,2);
+ assert.ok(earlyAdvance<0||earlyGrowth<earlyAdvance,'record rows that arrive before the first actual scroll');
  pass('京东第二帧新增行等待下一对观察，完整覆盖时保留两个稳定价格');
  const modernJdRow=(id,unavailable=false)=>'<div class="_row_fixture_40 _good_fixture_6" data-rowgid="row-'+id+'" style="height:68px">'
    +'<input type="checkbox" '+(unavailable?'disabled':'')+'><a class="_goodTitle_fixture_1" href="https://item.jd.com/'+id+'.html">测试商品 '+id+'</a>'
@@ -313,7 +318,7 @@ try{
      '<div class="_price-container_fixture_5"><span class="_p-price-cont_fixture_12"><span class="_price-normal_fixture_18">¥100.00</span></span></div><div class="_cart-number_fixture_1"><input value="1"></div>')
    +'</div>';
  const modernJdCart=(loaded=100)=>'<div class="_cartNum_fixture_29"><span class="number">(217)</span></div>'
-   +'<div class="_infiniteScroll_center_fixture" style="height:360px;overflow-y:auto">'
+   +'<div class="_infiniteScroll_center_fixture" style="height:360px;overflow-y:auto;scroll-behavior:smooth">'
    +Array.from({length:loaded},(_,i)=>modernJdRow(20001+i,[24,149].includes(i))).join('')
    +'</div><footer style="height:18000px">大页脚</footer>';
  data=await collect(modernJdCart(),async page=>{
@@ -340,6 +345,39 @@ try{
  const scrollState=await page.evaluate(()=>window.__jdAppendState());
  assert.equal(scrollState.appended,true);assert.equal(scrollState.rows,217);assert.equal(scrollState.windowY,0);assert.ok(scrollState.scrollTop>0);
  pass('京东现代购物车触发内层滚动加载，并以双帧同位核对217行及2条补货中商品');
+
+ const delayedLayout='<style>.compact > [data-rowgid]{height:20px!important}</style>'
+  +'<div class="_cartNum_fixture_29"><span class="number">(217)</span></div>'
+  +'<div class="compact _infiniteScroll_center_fixture">'
+  +Array.from({length:18},(_,i)=>modernJdRow(20001+i)).join('')
+  +'</div><footer style="height:4000px">大页脚</footer>';
+ data=await collect(delayedLayout,async page=>{
+   await page.evaluate(renderRow=>{
+     const list=document.querySelector('._infiniteScroll_center_fixture');
+     const makeRow=(new Function('return ('+renderRow+')'))();
+     let advanceCount=0;
+     window.addEventListener('scroll',()=>{
+       if(!scrollY)return;
+       advanceCount++;
+       if(advanceCount!==1||list.getBoundingClientRect().bottom>innerHeight)return;
+       setTimeout(()=>list.insertAdjacentHTML('beforeend',Array.from({length:199},(_,i)=>
+         makeRow(20019+i,[6,131].includes(i))).join('')),3000);
+     },{passive:true});
+     setTimeout(()=>list.classList.remove('compact'),2650);
+     window.__advanceCount=()=>advanceCount;
+   },modernJdRow.toString());
+ },'scan',{jdModern:true,jobDiagnostics:true,budget:26000,simulatedMs:28000});
+ assert.equal(data.coverage,'complete','a first geometry check with no scroll must not consume the batch advance');
+ assert.equal(data.items.length,215);
+ assert.equal(await page.evaluate(()=>window.__advanceCount()),1,'one actual advance while waiting for the next batch');
+ const jdPhases=await page.evaluate(()=>window.__messages.filter(m=>m.type==='CW_DIAGNOSTICS').map(m=>m.sample));
+ const movement=jdPhases.find(sample=>sample.phase==='first_advance');
+ const growth=jdPhases.find(sample=>sample.phase==='batch_arrived');
+ assert.deepEqual(jdPhases.filter(sample=>['first_sample','first_advance','batch_arrived'].includes(sample.phase)).map(sample=>sample.phase),
+  ['first_sample','first_advance','batch_arrived']);
+ assert.equal(movement.rows,18);assert.ok(movement.scroll_top>0);
+ assert.equal(growth.rows,217);assert.ok(growth.elapsed_ms>movement.elapsed_ms);
+ pass('京东首批布局延迟展开后仅推进一次，补齐217行并保留首次推进及新增批次诊断');
 
  data=await collect(modernJdCart(),null,'scan',{jdModern:true,budget:16000,simulatedMs:18000});
  assert.equal(data.status,'partial');assert.equal(data.coverage,'partial');
@@ -505,6 +543,49 @@ try{
  assert.notEqual(data.coverage,'complete');
  assert.notEqual(data.availability_audit.first.rows[0].reason,data.availability_audit.second.rows[0].reason);
  pass('淘宝总数相同但有一行未取价或不可用标记在两次观察之间变化时保留覆盖提示');
+ const recommendation=taobaoRow.replace('id=123','id=990');
+ const recommendationFooter='<section><h2>猜你喜欢</h2>'+recommendation+'<div style="height:6000px"></div></section>';
+ data=await collect('<div>全部商品（4）</div>'+taobaoRow+explicitlySoldOut+unavailablePrice+missingQuantity+recommendationFooter,
+  null,'scan',{platform:'taobao',budget:16000,simulatedMs:18000});
+ assert.equal(data.expected_count,4,'stop at the documented cart size with one unverified row');
+ assert.equal(data.coverage,'partial');
+ assert.deepEqual(data.items.map(row=>row.product_id),['123']);
+ assert.equal(await page.evaluate(()=>scrollY),0);
+ pass('淘宝已读齐购物车行时立即收尾，保留缺价提示并排除匹配商品选择器的推荐卡片');
+ data=await collect('<div class="cart-empty">购物车还是空的</div>'+recommendationFooter,
+  null,'scan',{platform:'taobao',budget:16000,simulatedMs:18000});
+ assert.equal(data.coverage,'complete','an explicit empty cart must not count recommendation cards');
+ assert.equal(data.expected_count,0);
+ assert.deepEqual(data.items,[]);
+ assert.equal(await page.evaluate(()=>scrollY),0);
+ pass('淘宝空购物车与推荐卡片同时显示时，只确认空车且不滚入推荐区');
+
+ const growingCart='<div>全部商品（2）</div><main style="min-height:1500px">'+taobaoRow+'</main>'+recommendationFooter;
+ data=await collect(growingCart,async page=>{
+   await page.evaluate(row=>setTimeout(()=>document.querySelector('main').insertAdjacentHTML('beforeend',row),1400),
+     taobaoRow.replace('id=123','id=701'));
+ },'scan',{platform:'taobao',budget:20000,simulatedMs:22000});
+ assert.equal(data.coverage,'complete');
+ assert.deepEqual(data.items.map(row=>[row.product_id,row.cart_position]),[['123',1],['701',2]]);
+ pass('淘宝在双帧间新加载的购物车行等待下一对核验，推荐商品不参与双帧');
+
+ data=await collect(growingCart,async page=>{
+   await page.evaluate(row=>setTimeout(()=>{
+     document.querySelector('.trade-cart-item-sku-old').textContent='颜色：红色';
+     document.querySelector('main').insertAdjacentHTML('beforeend',row);
+   },2200),taobaoRow.replace('id=123','id=702'));
+ },'scan',{platform:'taobao',budget:20000,simulatedMs:22000});
+ assert.equal(data.coverage,'complete');
+ assert.deepEqual(data.items.map(row=>[row.product_id,row.spec_text,row.cart_position]),[['123','颜色：红色',1],['702','颜色：蓝色',2]]);
+ pass('淘宝收尾只提交最终双帧同位置的价格，及时移除此前编号相同的旧规格记录');
+
+ data=await collect('<div>全部商品（3）</div><main style="min-height:2100px">'+taobaoRow+'</main>'+recommendationFooter,
+  null,'scan',{platform:'taobao',budget:13000,simulatedMs:15000});
+ assert.notEqual(data.coverage,'complete');
+ assert.deepEqual(data.items.map(row=>row.product_id),['123']);
+ assert.equal(await page.evaluate(()=>document.querySelector('h2').getBoundingClientRect().top>=innerHeight-5),true);
+ pass('淘宝未读到后续批次时停在推荐区边界等待，保留已核验的部分结果');
+
  const oldLayout=taobaoRow.replace('id=123','id=302')
    .replace('class="trade-cart-item-info"','class="cart-item" data-item-id="302"');
  data=await collect('<div>全部商品（4）</div>'+taobaoRow+explicitlySoldOut+oldLayout

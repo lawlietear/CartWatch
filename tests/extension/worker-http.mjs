@@ -100,13 +100,20 @@ try{
  const newSample={...ownership,phase:'waiting_more',elapsed_ms:42000,rows:100,expected:217,verified:98,unavailable:2,position:'middle',loading:true};
  const oldOwner=await rawApi('jobs/'+nextJob.id+'/diagnostics','POST',{worker_id:workerId,sample:newSample});
  assert.equal(oldOwner.status,400,'the previous extension owner cannot write diagnostics to a newer worker lease');
- assert.equal((await rawApi('jobs/'+nextJob.id+'/diagnostics','POST',{worker_id:'new-extension-worker',sample:newSample})).status,200);
+ const milestones=[
+  {...newSample,phase:'first_advance',elapsed_ms:2000,rows:18,verified:18,unavailable:0,scroll_top:300,scroll_max:4000},
+  {...newSample,phase:'batch_arrived',elapsed_ms:30000},
+  newSample,
+ ];
+ for(const sample of milestones){
+  assert.equal((await rawApi('jobs/'+nextJob.id+'/diagnostics','POST',{worker_id:'new-extension-worker',sample})).status,200,sample.phase);
+ }
  const partial={schema_version:1,run_id:'new-worker-partial-run',platform:'jd',account_key:'synthetic',captured_at:new Date().toISOString(),source_url:'https://cart.jd.com/cart_index',
   status:'partial',coverage:'partial',expected_count:217,errors:['合成缺口：仅观察到100行'],items:[row]};
  const partialResult=await api('jobs/'+nextJob.id+'/result','POST',partial);assert.equal(partialResult.accepted,1);
  const secondState=await api('state'),secondIssue=secondState.problem_log.find(issue=>issue.job_id===nextJob.id);
- assert(secondIssue);assert.equal(secondIssue.samples.length,1);assert.equal(secondIssue.samples[0].elapsed_ms,42000);
- console.log('PASS: SQLite accepts diagnostics from the active new worker, rejects the stale owner, and exposes the valid partial sample');
+ assert(secondIssue);assert.deepEqual(secondIssue.samples,milestones);
+ console.log('PASS: SQLite validates and exposes first advance and batch arrival diagnostics in order, while rejecting the stale owner');
 
  chrome.alarms.onAlarm.emit({name:'cartwatch-poll'});await settle();
  const scheduledTaobao=local.data.cw_active_job;assert(scheduledTaobao);assert.equal(scheduledTaobao.job.reason,'scheduled');assert.equal(scheduledTaobao.job.platform,'taobao');

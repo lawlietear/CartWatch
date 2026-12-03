@@ -11,6 +11,9 @@ const JD_FOREGROUND_RELEASE = "671a9e3b28a8754c37102084662dbedf2cf86349fd39cdc5b
 const JD_DELAYED_BATCH_RELEASE = "a8d6f76ffda8aa15533cf1014b795397c0ed19015781616724d5880d64f22abb";
 // Batch pacing affects navigation only. Existing price and coverage acceptance remain valid.
 const JD_BATCH_PACING_RELEASE = "e6cb15e338918c37ac576b7196e9fd4f629b6677392b6cd4e2189da1b7c11113";
+const JD_BATCH_ADVANCE_RELEASE = "5c37fe52f20510f52059898a6ff88ba883e08c0ef136e0b1cc25916a56d65d5e";
+// Cart bounds, completion and scroll behavior changed without changing the accepted price rules.
+const CART_SCOPE_RELEASE = "390960da736fcefd7bc537668d88b8369fef80c0ccd6ec29f37233c956c1876c";
 const PRIOR_TAOBAO_DIGEST = "0be2ce9fe2d98f4ff459aef4ada6c0558525976d821ed101b5cc8be43d0f4d33";
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -20,7 +23,8 @@ function canonical(value) {
 export async function acceptanceKey(raw, platform) {
   const cfg = validateConfig(raw);
   if (!["jd", "taobao"].includes(platform)) throw new Error("平台无效");
-  const sameRules = [JD_ADAPTER_RELEASE, JD_BATCH_RELEASE, JD_FOREGROUND_RELEASE, JD_DELAYED_BATCH_RELEASE, JD_BATCH_PACING_RELEASE].includes(RULESET_DIGEST);
+  const sameRules = [JD_ADAPTER_RELEASE, JD_BATCH_RELEASE, JD_FOREGROUND_RELEASE, JD_DELAYED_BATCH_RELEASE,
+    JD_BATCH_PACING_RELEASE, JD_BATCH_ADVANCE_RELEASE, CART_SCOPE_RELEASE].includes(RULESET_DIGEST);
   const rules = sameRules ? (platform === "taobao" ? PRIOR_TAOBAO_DIGEST : JD_ADAPTER_RELEASE) : RULESET_DIGEST;
   const scope = {platform, service: cfg.baseUrl, token: cfg.token, account: cfg.accountKey, region: cfg.regionKey,
     selectors: cfg.selectors[platform], rules};

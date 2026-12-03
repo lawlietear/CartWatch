@@ -379,6 +379,18 @@
     return null;
   }
 
+  function precedes(node, boundary) {
+    return Boolean(node.compareDocumentPosition(boundary) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  function taobaoRecommendationStart(document, rows, emptyMarker) {
+    if (!rows.length && !emptyMarker) return null;
+    const headings = document.querySelectorAll("h1,h2,h3,h4,[role='heading'],[class*='recommend' i],[id*='recommend' i]");
+    return [...headings].find(node => /^(?:猜你喜欢|为你推荐|你可能喜欢|推荐商品)$/.test(clean(node.textContent, 40))
+      && ((rows.length && precedes(rows[0], node)) || (emptyMarker && precedes(emptyMarker, node)))
+      && !rows.some(row => row.contains(node)) && visible(node)) ?? null;
+  }
+
   function extractPage(document, platform, overrides = {}, regionKey = "default", capture = false) {
     const adapter = adapterFor(platform, overrides);
     const state = pageState(document, adapter);
@@ -386,12 +398,15 @@
     const rows = adapter.rows.length ? all(document, [adapter.rows.join(",")]) : [];
     // Prefer the innermost matching row; do not parse both a card and its wrapper.
     const leaves = rows.filter(row => !rows.some(other => other !== row && row.contains(other)));
+    const emptyMarker = all(document, adapter.empty).find(node => /购物车.{0,15}(?:空|没有商品)|(?:空空如也|购物车还是空的)/.test(text(node)));
+    const cartBoundary = platform === "taobao" ? taobaoRecommendationStart(document, leaves, emptyMarker) : null;
+    const cartRows = cartBoundary ? leaves.filter(row => precedes(row, cartBoundary)) : leaves;
     const items = [], errors = [], invalidKeys = [], rowSamples = {}, failures = [];
     const rowCountByProduct = new Map(), cartPositions = new Map();
     const unavailableRows = [], diagnosticRows = [], stableRows = [];
     const captureEvidence = capture && globalThis.CartWatchEvidence;
     const skipSample = key => capture.skip?.has(key);
-    for (const [index, row] of leaves.slice(0, 1000).entries()) {
+    for (const [index, row] of cartRows.slice(0, 1000).entries()) {
       const result = parseRow(row, platform, adapter, regionKey);
       if (result.unavailable) {
         const unavailable = {row, position: index + 1, reason: result.unavailableReason};
@@ -426,7 +441,7 @@
         errors.push("同一淘宝商品出现多行，无法区分未显示规格的行");
       }
     }
-    if (leaves.length > 1000) errors.push("商品行超过 1000 条，本轮未全部读取");
+    if (cartRows.length > 1000) errors.push("商品行超过 1000 条，本轮未全部读取");
     let expectedCount = null;
     if (adapter.countIsDistinctLines) {
       const counts = all(document, adapter.expectedCount).map(node => {
@@ -438,9 +453,10 @@
       const unique = [...new Set(counts)];
       if (unique.length === 1) expectedCount = unique[0];
     }
-    const empty = leaves.length === 0 && all(document, adapter.empty).some(node => /购物车.{0,15}(?:空|没有商品)|(?:空空如也|购物车还是空的)/.test(text(node)));
-    return {state: null, rows: leaves.length, unavailable: unavailableRows.length, unavailableRows, items, errors, invalidKeys, rowSamples, failures, expectedCount, empty,
-      cartPositions, productIds: [...rowCountByProduct.keys()], loading: all(document, adapter.loading).length > 0};
+    const empty = cartRows.length === 0 && Boolean(emptyMarker);
+    const loading = all(document, adapter.loading).some(node => !cartBoundary || precedes(node, cartBoundary));
+    return {state: null, rows: cartRows.length, unavailable: unavailableRows.length, unavailableRows, items, errors, invalidKeys, rowSamples, failures, expectedCount, empty,
+      cartPositions, cartBoundary, productIds: [...rowCountByProduct.keys()], loading};
   }
 
   function availabilityFrame(observation, adapter, platform = "taobao") {

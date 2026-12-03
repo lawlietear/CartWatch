@@ -35,7 +35,7 @@
     const auditCoverage = fullTaobaoScan || fullJdScan;
     const priorSamples = new Map();
     const listedProducts = new Set();
-    const observedJdRows = new Set();
+    const observedCartRows = new Set();
     function evidence(code, key, first, second, group = code) {
       if ((!first?.tree && !second?.tree) || diagnostics.some(x => x.code === code && x.key === key)) return;
       diagnostics.push({code, key, group, frames: [first?.tree || null, second?.tree || null],
@@ -71,10 +71,12 @@
       const startedAt = Date.now();
       const timingStart = job.jobDiagnostics ? performance.now() : 0;
       const deadline = Math.min(job.deadline, startedAt + (auditCoverage ? 155000 : 95000));
+      const stabilityDelay = 450;
       // A later JD batch can make a previously exhausted list scrollable again.
       const availableRoots = () => scrollRoots(adapter, auditCoverage).filter(node =>
         !finishedRoots.has(node) || (fullJdScan && maxObservedRows > finishedRoots.get(node)));
       let lastBatchSize = 0, batchWaits = 0;
+      let initialJdRows = null, recordedJdAdvance = false, recordedJdArrival = false;
       function recordDiagnostic(phase, expected = displayedTotal) {
         if (!job.jobDiagnostics) return;
         const scroller = !root ? "unknown" : root === document.scrollingElement ? "document"
@@ -92,6 +94,18 @@
         sample.async_requests = performance.getEntriesByType("resource").filter(entry => entry.startTime >= timingStart
           && ["fetch", "xmlhttprequest"].includes(entry.initiatorType)).length;
         chrome.runtime.sendMessage({type: "CW_DIAGNOSTICS", jobId: job.jobId, runId: job.runId, sample}).catch(() => {});
+      }
+      function advanceJd(target) {
+        const before = root.scrollTop;
+        if (target <= before + 1) return false;
+        // A CSS smooth scroll starts after this frame and cannot confirm the batch here.
+        root.scrollTo({top: target, behavior: "instant"});
+        if (root.scrollTop <= before + 1) return false;
+        if (!recordedJdAdvance) {
+          recordedJdAdvance = true;
+          recordDiagnostic("first_advance");
+        }
+        return true;
       }
       function coverageNote() {
         const displayed = displayedTotal === null ? "" : `页面标示全部商品 ${displayedTotal}，`;
@@ -144,13 +158,14 @@
         }
         const first = result;
         // Re-read the already loaded rows before scrolling; no reload or request.
-        if (Date.now() + 450 >= deadline) {
+        if (Date.now() + stabilityDelay >= deadline) {
           if (first.rows || first.empty) errors.add("剩余时间不足以稳定核验");
           break;
         }
-        const firstAvailability = auditCoverage && first.rows >= auditMatched ? parser.availabilityFrame(first, adapter, job.platform) : null;
         const firstTotal = first.expectedCount ?? (fullTaobaoScan ? parser.taobaoCartBadge(document) : null);
-        await sleep(450);
+        const firstAvailability = auditCoverage && (first.rows >= auditMatched || (fullTaobaoScan && first.rows === firstTotal))
+          ? parser.availabilityFrame(first, adapter, job.platform) : null;
+        await sleep(stabilityDelay);
         if (job.cancelled) return;
         if (job.earlyFinish && Date.now() >= deadline) break;
         if (!validLocation(job.platform)) throw new Error("核验期间页面离开购物车");
@@ -196,18 +211,18 @@
           }
         }
         const pair = CartWatchStability.compare(first, result);
-        const jdBatchArrived = fullJdScan && result.rows > first.rows
-          && document.querySelector("[class*='_infiniteScroll_center_'] [data-rowgid]");
+        const batchArrived = result.rows > first.rows && (fullTaobaoScan ||
+          (fullJdScan && document.querySelector("[class*='_infiniteScroll_center_'] [data-rowgid]")));
         for (const issue of pair.uncertain) {
           // A new row that arrives between frames has had just one reading.
           // Defer it to the next pair; invalid, changed and disappearing rows still fail closed.
-          if (jdBatchArrived && issue.code === "row_disappeared" && result.cartPositions.has(issue.key)
-              && !first.cartPositions.has(issue.key) && !observedJdRows.has(issue.key)) continue;
+          if (batchArrived && issue.code === "row_disappeared" && result.cartPositions.has(issue.key)
+              && !first.cartPositions.has(issue.key) && !observedCartRows.has(issue.key)) continue;
           block(issue.key, issue.code, first.rowSamples?.[issue.key], result.rowSamples?.[issue.key]);
         }
-        if (fullJdScan) {
-          for (const key of first.cartPositions.keys()) observedJdRows.add(key);
-          for (const key of result.cartPositions.keys()) observedJdRows.add(key);
+        if (auditCoverage) {
+          for (const key of first.cartPositions.keys()) observedCartRows.add(key);
+          for (const key of result.cartPositions.keys()) observedCartRows.add(key);
         }
         for (const item of pair.stable) {
           if (item.variant_unlisted && listedProducts.has(item.product_id)) {
@@ -222,6 +237,52 @@
           if (items.has(key) && priorSamples.size < 24) priorSamples.set(key, result.rowSamples?.[key]);
         }
         if (step === 0 || !lastDiagnostic) recordDiagnostic("first_sample");
+        if (fullJdScan && job.jobDiagnostics && result.rows > 0) {
+          initialJdRows ??= first.rows || result.rows;
+          if (!recordedJdArrival && result.rows > initialJdRows) {
+            recordedJdArrival = true;
+            recordDiagnostic("batch_arrived");
+          }
+        }
+        const displayedRows = result.expectedCount ?? displayedTotal;
+        if (auditCoverage && displayedRows !== null && first.rows === displayedRows && result.rows === displayedRows) {
+          const positions = new Map();
+          for (const item of pair.stable) {
+            const key = parser.identity(item), position = result.cartPositions.get(key);
+            if (items.has(key) && first.cartPositions.get(key) === position) positions.set(key, position);
+          }
+          if (positions.size >= cartOrder.size) cartOrder = positions;
+          const stableTotal = displayedRows > 0 && firstTotal === displayedRows &&
+            (result.expectedCount ?? (fullTaobaoScan ? parser.taobaoCartBadge(document) : null)) === displayedRows;
+          if (fullTaobaoScan && stableTotal) {
+            // The cart is fully rendered. Only retain prices tied to the current double-read positions.
+            for (const key of items.keys()) if (!positions.has(key)) items.delete(key);
+            cartOrder = positions;
+            reachedEnd = true;
+            secondAvailability ??= parser.availabilityFrame(result, adapter, job.platform);
+            availabilityAudit = {first: firstAvailability, second: secondAvailability};
+          }
+          // A pair spanning the displayed total can account for all rows
+          // before the scroll position reaches a confirmed bottom.
+          if (stableTotal && errors.size === 0 && maxObservedRows === displayedRows
+              && firstAvailability && (expectedCount === null || expectedCount === displayedRows)
+              && positions.size === items.size && positions.size + firstAvailability.rows.length === displayedRows) {
+            const accounted = new Set([...positions.values(), ...firstAvailability.rows.map(row => row.position)]);
+            secondAvailability ??= parser.availabilityFrame(result, adapter, job.platform);
+            if (accounted.size === displayedRows && JSON.stringify(firstAvailability) === JSON.stringify(secondAvailability)) {
+              confirmedRowCount = displayedRows;
+              cartOrder = positions;
+              availabilityAudit = {first: firstAvailability, second: secondAvailability};
+              recordDiagnostic("complete", displayedRows);
+              break;
+            }
+          }
+          if (fullTaobaoScan && stableTotal) {
+            expectedCount = displayedRows;
+            errors.add("已读到购物车标示的全部商品行，部分行未通过价格或可用性核验");
+            break;
+          }
+        }
         if (job.earlyFinish && (items.size || unrecognizedRows || lastCheckpoint !== null)) {
           const checkpoint = partialAtDeadline();
           const signature = JSON.stringify([checkpoint.items, checkpoint.unrecognized_rows]);
@@ -233,31 +294,6 @@
             if (job.cancelled) return;
           }
         }
-        const displayedRows = result.expectedCount ?? displayedTotal;
-        if (auditCoverage && displayedRows !== null && first.rows === displayedRows && result.rows === displayedRows) {
-          const positions = new Map();
-          for (const item of pair.stable) {
-            const key = parser.identity(item), position = result.cartPositions.get(key);
-            if (items.has(key) && first.cartPositions.get(key) === position) positions.set(key, position);
-          }
-          if (positions.size >= cartOrder.size) cartOrder = positions;
-          // A pair spanning the displayed total can account for all rows
-          // before the scroll position reaches a confirmed bottom.
-          if (displayedRows > 0 && errors.size === 0 && maxObservedRows === displayedRows && firstTotal === displayedRows
-              && firstAvailability && (expectedCount === null || expectedCount === displayedRows)
-              && positions.size === items.size && positions.size + firstAvailability.rows.length === displayedRows
-              && (result.expectedCount ?? (fullTaobaoScan ? parser.taobaoCartBadge(document) : null)) === displayedRows) {
-            const accounted = new Set([...positions.values(), ...firstAvailability.rows.map(row => row.position)]);
-            secondAvailability ??= parser.availabilityFrame(result, adapter, job.platform);
-            if (accounted.size === displayedRows && JSON.stringify(firstAvailability) === JSON.stringify(secondAvailability)) {
-              confirmedRowCount = displayedRows;
-              cartOrder = positions;
-              availabilityAudit = {first: firstAvailability, second: secondAvailability};
-              recordDiagnostic("complete", displayedRows);
-              break;
-            }
-          }
-        }
         if (job.mode === "check" && (items.size > 0 || diagnostics.length > 0)) {
           // Explicit small-sample check, not a full scan or a confirmed empty cart.
           job.payload = {status: "partial", coverage: "unknown", expected_count: null,
@@ -265,7 +301,14 @@
           await deliver(job); return;
         }
         if (items.size >= 1000) { errors.add("本轮达到 1000 条上限，未确认后续商品"); break; }
-        const atBottom = root.scrollTop + root.clientHeight >= root.scrollHeight - 4;
+        let scrollEnd = root.scrollHeight - root.clientHeight;
+        if (fullTaobaoScan && result.cartBoundary && root.contains(result.cartBoundary)) {
+          const viewportBottom = root === document.scrollingElement ? window.innerHeight
+            : root.getBoundingClientRect().top + root.clientTop + root.clientHeight;
+          const cartEnd = root.scrollTop + result.cartBoundary.getBoundingClientRect().top - viewportBottom;
+          scrollEnd = Math.min(scrollEnd, Math.max(0, cartEnd));
+        }
+        const atBottom = root.scrollTop >= scrollEnd - 4;
         const signature = `${root.scrollHeight}:${items.size}:${result.rows}:${result.items.map(x => parser.identity(x)).join(",")}`;
         if (atBottom && !result.loading && signature === previousSignature) stableEnd++; else stableEnd = 0;
         previousSignature = signature;
@@ -305,19 +348,22 @@
             const listEnd = root.scrollTop + jdList.getBoundingClientRect().bottom - viewportBottom + root.clientHeight / 4;
             const bottom = root.scrollHeight - root.clientHeight;
             const target = root === jdList ? bottom : Math.min(listEnd, bottom);
-            if (target > root.scrollTop + 1) root.scrollTop = target;
-            revealedBatches.set(root, result.rows);
+            // The first batch can fit entirely in view until its layout expands.
+            if (advanceJd(target)) revealedBatches.set(root, result.rows);
           }
           if (batchWaits === 3) recordDiagnostic("waiting_more");
         } else if (!fullJdScan || !atBottom) {
           // Keep overlap for layouts that recycle rows as they scroll.
-          root.scrollTop = Math.min(root.scrollTop + Math.max(1, Math.floor(root.clientHeight * 0.75)), root.scrollHeight);
+          const target = Math.min(root.scrollTop + Math.max(1, Math.floor(root.clientHeight * 0.75)),
+            fullTaobaoScan && result.cartBoundary ? scrollEnd : root.scrollHeight);
+          if (fullJdScan) advanceJd(target);
+          else if (!fullTaobaoScan || target > root.scrollTop) root.scrollTop = target;
         }
       }
       if (waitingForMoreRows && displayedTotal > Math.max(maxObservedRows, items.size + maxUnavailable)) {
         errors.add("已在当前列表末端等待至采集时限，页面仍未加载到标示数量");
       }
-      if (job.earlyFinish && Date.now() >= deadline && confirmedRowCount === null && !reachedEnd) {
+      if (job.earlyFinish && Date.now() + stabilityDelay >= deadline && confirmedRowCount === null && !reachedEnd) {
         job.payload = job.finishEarly();
         await deliver(job);
         return;

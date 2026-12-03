@@ -967,7 +967,8 @@ class Store:
     def record_job_diagnostics(self, job_id: str, worker_id: str, sample: dict) -> None:
         keys = {"phase", "elapsed_ms", "visibility", "rows", "expected", "verified", "unavailable", "scroller", "position", "loading"}
         extra_metrics = {"scroll_top", "scroll_max", "async_requests"}
-        if not keys <= set(sample) <= keys | extra_metrics or sample["phase"] not in ("first_sample", "waiting_more", "deadline", "complete"):
+        phases = ("first_sample", "first_advance", "batch_arrived", "waiting_more", "deadline", "complete")
+        if not keys <= set(sample) <= keys | extra_metrics or sample["phase"] not in phases:
             raise ValueError("采集诊断字段或阶段无效")
         elapsed = _integer(sample["elapsed_ms"], "elapsed_ms", 0, 180_000)
         for field in ("rows", "verified", "unavailable"):
@@ -1005,7 +1006,8 @@ class Store:
             samples = {}
             placeholders = ",".join("?" for _ in ids)
             for row in conn.execute(f"""SELECT job_id,metrics_json FROM job_diagnostics
-                WHERE job_id IN ({placeholders}) ORDER BY elapsed_ms""", ids):
+                WHERE job_id IN ({placeholders}) ORDER BY elapsed_ms,
+                CASE phase WHEN 'first_sample' THEN 0 WHEN 'first_advance' THEN 1 WHEN 'batch_arrived' THEN 2 ELSE 3 END""", ids):
                 samples.setdefault(row["job_id"], []).append(json.loads(row["metrics_json"]))
         result = []
         for row in rows:
