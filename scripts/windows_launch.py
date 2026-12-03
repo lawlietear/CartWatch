@@ -19,7 +19,7 @@ def main():
         print("首次启动需要联网安装时区、缩略图和进程管理组件。", flush=True)
         subprocess.run([str(python), "-m", "pip", "install", "tzdata", "Pillow", "pywin32"], check=True)
     print(f"插件目录  {app / 'extension'}\n数据目录  {runtime / 'data'}\n保持此窗口运行，按 Ctrl+C 停止。", flush=True)
-    return subprocess.call([str(python), "-B", "-m", "cartwatch", "--data-dir", str(runtime / "data"), "serve"], cwd=app)
+    return subprocess.call([str(python), "-B", "-m", "cartwatch", "--data-dir", str(runtime / "data"), "serve", "--pair-extension"], cwd=app)
 
 
 if __name__ == "__main__":

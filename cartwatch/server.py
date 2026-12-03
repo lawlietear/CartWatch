@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit, parse_qs
 
 from . import __version__
+from .pairing import LIFETIME, PairingCodes
 from .safety import CollectionDeferred
 from .thumbnails import ThumbnailCache
 
@@ -38,8 +39,11 @@ class LocalServer(ThreadingHTTPServer):
         self.thumbnails = ThumbnailCache(config.data_dir)
         self.scheduler = scheduler
         super().__init__(("127.0.0.1", port if port is not None else config.get()["port"]), Handler)
+        self.pairing = PairingCodes(self.server_address[1])
 
     def server_close(self):
+        if hasattr(self, "pairing"):
+            self.pairing.close()
         self.thumbnails.close()
         super().server_close()
 
@@ -222,12 +226,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _mutate(self):
         path = urlsplit(self.path).path
-        if not self._authorize(allow_session=path != "/api/v1/session"):
+        if path == "/api/v1/pairing/redeem" and self.command == "POST":
+            if not self._host_ok() or not self._origin_ok():
+                return self._json({"error": "只允许本机连接"}, 403)
+            try:
+                body = self._body()
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
+            if set(body) != {"code"} or not self.server.pairing.redeem(body["code"]):
+                return self._json({"error": "临时连接码已失效，请重新获取"}, 401)
+            return self._json({"token": self.server.config.get()["token"]})
+        if not self._authorize(allow_session=path not in {"/api/v1/session", "/api/v1/pairing/issue"}):
             return
         try:
             body = self._body()
             store = self.server.store
             if self.command == "POST":
+                if path == "/api/v1/pairing/issue":
+                    if body:
+                        raise ValueError("临时连接码请求不接受额外字段")
+                    return self._json({"code": self.server.pairing.issue(), "expires_in": LIFETIME})
                 if path == "/api/v1/session":
                     if self.headers.get("Origin") != "http://" + self.headers["Host"]:
                         return self._json({"error": "请在本机控制台建立浏览器连接"}, 403)

@@ -192,12 +192,13 @@ class PortableWorkflowTests(unittest.TestCase):
                 copy_pairing.main()
         self.assertFalse(missing.exists())
 
-    def test_pairing_helper_pipes_existing_code_without_exposing_or_changing_it(self):
+    def test_pairing_helper_copies_only_a_temporary_code_and_keeps_existing_config(self):
         from scripts import copy_pairing
 
         data = self.root / "configured data"
         data.mkdir()
         token = "private-pairing-token-" + "x" * 43
+        temporary_code = "cw_link_8766_" + "A" * 43
         config_path = data / "config.json"
         original = json.dumps({"token": token, "port": 8766}, ensure_ascii=False)
         config_path.write_text(original, encoding="utf-8")
@@ -209,13 +210,16 @@ class PortableWorkflowTests(unittest.TestCase):
 
         output = io.StringIO()
         with patch.object(copy_pairing, "data_directory", return_value=data), patch.object(
+            copy_pairing, "temporary_code", return_value=temporary_code
+        ) as issue, patch.object(
             copy_pairing.subprocess, "run", side_effect=fake_clipboard
         ), redirect_stdout(output):
             copy_pairing.main()
 
+        issue.assert_called_once_with({"token": token, "port": 8766})
         self.assertEqual(len(calls), 1)
         args, kwargs = calls[0]
-        self.assertEqual(kwargs["input"], token.encode("utf-8"))
+        self.assertEqual(kwargs["input"], temporary_code.encode("utf-16" if os.name == "nt" else "utf-8"))
         self.assertTrue(kwargs["check"])
         self.assertEqual(kwargs["timeout"], 5)
         self.assertNotIn(token, repr(args))

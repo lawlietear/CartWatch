@@ -1451,9 +1451,20 @@ function showPairError(message){
   if(message)$('token').setAttribute('aria-invalid','true');else $('token').removeAttribute('aria-invalid');
 }
 async function connectPairing(code, remember){
-  if(!code){showPairError('请填写本机配对码。');return;}
-  token=code;usingSession=false;showPairError('');$('pair-submit').disabled=true;
+  if(!code){showPairError('请填写本机连接码。');return;}
+  showPairError('');$('pair-submit').disabled=true;
   try{
+    if(code.startsWith('cw_link_')){
+      const match=/^cw_link_(\d{1,5})_[\w-]{43}$/.exec(code);
+      if(!match||Number(match[1])!==Number(location.port||80)){
+        showPairError('连接码与当前服务地址不匹配，请从扩展连接或重新获取。');return;
+      }
+      const response=await fetch('/api/v1/pairing/redeem',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({code}),credentials:'same-origin',cache:'no-store',redirect:'error'});
+      if(!response.ok){showPairError('临时连接码已失效，请重新获取。');return;}
+      ({token:code}=await response.json());
+    }
+    token=code;usingSession=false;
     await refresh(true);
     if(token!==code||!state)return;
     sessionStorage.setItem('cartwatch-token',code);
@@ -1572,7 +1583,13 @@ for(const [id,other,delta] of [['runs-prev','runs-next',-1],['runs-next','runs-p
   runPages[runHistoryView]+=delta;renderRunHistory();
   if($(id).disabled)$(other).focus({preventScroll:true});
 });
-$('copy-token').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(token);toast('配对码已复制，请粘贴到插件设置');}catch{toast('浏览器不允许复制，请使用 pairing 命令查看配对码');}});
+$('copy-token').addEventListener('click',async()=>{
+  try{
+    const {code}=await api('pairing/issue','POST',{});
+    await navigator.clipboard.writeText(code);
+    toast('临时连接码已复制，请到插件设置粘贴');
+  }catch{toast('未能复制，请用安装目录中的取码脚本');}
+});
 $('disconnect').addEventListener('click',()=>disconnect());
 $('close-history').addEventListener('click',()=>closeTrend(true));
 window.addEventListener('resize',()=>{if(trendData && !$('products').hidden)plotTrend(trendData);});

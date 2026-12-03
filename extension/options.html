@@ -4,10 +4,11 @@
   <header><h1>连接与采集</h1></header>
   <form id="settings-form">
     <details id="connection-settings" open><summary>本机连接设置</summary>
-    <section><h2>本地配对</h2>
-      <label>配对码<input id="token" type="password" required autocomplete="off" spellcheck="false" placeholder="粘贴本机 CartWatch 配对码"></label>
-      <p>首次连接只需粘贴一次。Mac 双击程序 scripts 里的「复制配对码.command」，Windows 双击「Copy Pairing Code.cmd」，再点「保存并连接」。</p>
-      <p class="hint">用配对码登录的工作台也可以在「设置」复制。以后从当前浏览器插件点「打开控制台」会自动连接。</p>
+    <section><h2>本机连接</h2>
+      <label>临时连接码<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="自动连接失败时粘贴"></label>
+      <p>启动 CartWatch 后，可在扩展弹窗直接连接。若自动连接失败，请从部署根目录运行以下对应文件，再粘贴到这里。</p>
+      <ul><li>Windows：<code>Copy Pairing Code.cmd</code></li><li>Mac：<code>scripts/复制配对码.command</code>，固定部署时用 <code>runtime/app/scripts/复制配对码.command</code>。</li></ul>
+      <p class="hint">连接码可用一次，15 分钟后失效。扩展连接后可直接打开控制台。</p>
       <fieldset id="first-pairing-platforms" hidden>
         <legend>已登录的购物车</legend>
         <p class="hint">在当前浏览器确认购物车可以打开，再勾选对应平台。可以先连接，登录后从插件点对应平台开始扫描。</p>
@@ -20,21 +21,16 @@
       <p class="hint">换登录账号时请换账号标识；改收货地区时请换地区标识，例如 jinan。两项使用字母、数字、点、下划线或连字符。程序只在相同数量、地区和价格口径下比较。</p>
       </details>
     </section>
-    <section class="advanced-section"><details><summary>页面适配 · 高级设置</summary><p>留空或填写 {} 使用候选默认值；覆盖项只替换同名字段。这里的 CSS 选择器不会执行网页脚本。需要本地 Agent 适配时，提供购物车的脱敏页面结构即可。</p>
-      <label>京东选择器覆盖（JSON）<textarea id="jd-selectors" rows="9" spellcheck="false">{}</textarea></label>
-      <label>淘宝选择器覆盖（JSON）<textarea id="taobao-selectors" rows="9" spellcheck="false">{}</textarea></label>
-      <details><summary>字段与候选默认值</summary><p>rows：每一行商品；title：商品名称；link：该行商品链接；price：当前单件价格；priceContext：价格周边标签；spec：具体规格；quantity：数量输入框；shop：店铺；scrollContainer：内部滚动区域。价格选择器切勿指向小计、优惠说明、总计或划线价。</p><p>productAttributes / skuAttributes / quantityAttributes 只允许 data-* 属性名。只有确认 expectedCount 表示不同商品行总数（不是已选数或件数）后，才设置 countIsDistinctLines: true。默认不会把滚到底视为已完整覆盖。</p><pre id="default-selectors"></pre></details>
-    </details></section>
-    <div class="actions"><button type="submit">保存并连接</button><button id="test-connection" type="button" class="secondary">测试连接</button></div>
+    <div class="actions"><button type="submit">保存并连接</button><button id="reconnect" type="button" class="secondary">重新连接</button></div>
     </details>
     <p id="status" class="status" role="status" aria-live="polite"></p>
   </form>
   <section id="acceptance"><h2>平台扫描</h2>
-    <p>配对并登录购物账号后，可直接扫描或等待已开启的定时任务。插件自动核对商品、规格和单价。平台提示需要检查时，再对照购物车核对样本。</p>
+    <p>点击对应平台开始扫描。遇到登录或网站验证，处理保留的标签页后点同一个按钮重试。需要核对页面时，扩展会先试读商品。</p>
     <details><summary>采集检查有什么用？怎样判断能不能批准？</summary>
       <ol><li>点「运行采集检查」。即使正式采集暂停，也能试读最多 10 件商品。浏览器一次只处理一个任务，执行状态显示在按钮旁。检查会保留标签供你对照，不写价格历史或触发降价提醒。</li>
       <li>对照同一件商品的规格、数量、地区和页面单价。例如当前单价 ¥89、划线价 ¥119、两件小计 ¥178，表中应是 ¥89。</li>
-      <li>样本一致，30 分钟内点「核对无误，批准并扫描」。有误就保留购物车页面，检查上方账号、地区或选择器设置后重试。登录失效或平台暂停时，先处理页面提示，再到工作台恢复平台。</li></ol>
+      <li>样本一致且页面提示需要确认时，30 分钟内点「确认样本」。平台暂停时，检查通过后可以恢复，正式扫描仍按原有冷却执行。</li></ol>
     </details>
     <div id="approval-platforms"></div><p id="approval-status" role="status" aria-live="polite"></p>
   </section>

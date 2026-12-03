@@ -44,6 +44,7 @@ def parser():
     sub.add_parser("pairing", help="显示本机配对信息")
     serve = sub.add_parser("serve", help="启动本地服务")
     serve.add_argument("--port", type=int)
+    serve.add_argument("--pair-extension", action="store_true", help="为同目录的解压扩展生成一次性连接文件")
     report = sub.add_parser("report", help="读取结构化报告，不调用模型")
     report.add_argument("--json", action="store_true")
     report.add_argument("--hours", type=int, default=24)
@@ -157,7 +158,13 @@ def main(argv=None):
                 # are acquired; a failed second launch must not break pairing.
                 if args.port is not None:
                     cfg.update({"port": args.port}, local=True)
-                print(f"CartWatch 已启动：http://127.0.0.1:{cfg.get()['port']} （配对信息请运行 pairing）", flush=True)
+                app = Path(__file__).resolve().parents[1]
+                if args.pair_extension or (app.name == "app" and app.parent.name == "runtime") or (app / ".cartwatch-managed").is_file():
+                    try:
+                        server.pairing.publish(app / "extension")
+                    except OSError:
+                        logging.warning("无法写入扩展临时连接文件；请从扩展使用手动连接")
+                print(f"CartWatch 已启动：http://127.0.0.1:{cfg.get()['port']} （从扩展连接本机）", flush=True)
                 with graceful_termination():
                     try:
                         scheduler.start()

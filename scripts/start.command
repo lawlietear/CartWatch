@@ -13,8 +13,6 @@ if [ -f .cartwatch-managed ] || [[ "$PWD" == */runtime/app ]]; then
 elif [ -e .git ] || [ -d runtime ]; then
   CARTWATCH_DATA="$PWD/runtime/data"
 else
-  python3 -m cartwatch pairing
-  exec python3 -m cartwatch serve
+  exec python3 -m cartwatch serve --pair-extension
 fi
-python3 -m cartwatch --data-dir "$CARTWATCH_DATA" pairing
-exec python3 -m cartwatch --data-dir "$CARTWATCH_DATA" serve
+exec python3 -m cartwatch --data-dir "$CARTWATCH_DATA" serve --pair-extension

@@ -249,7 +249,7 @@ test("scheduled Taobao with no stable checkpoint reports an explicit failure bef
   assert.ok(Date.parse(active.job.lease_until) > Date.now());
 });
 
-test("scheduled fallback checkpoint carries unrecognized-row metadata through review gating", async () => {
+test("scheduled fallback keeps verified prices without disabling a working default rule", async () => {
   const m=model({
     jobs:[{...job(),platform:"jd",reason:"scheduled"}],
     preapproved:false,
@@ -271,9 +271,8 @@ test("scheduled fallback checkpoint carries unrecognized-row metadata through re
   assert.equal(submitted.status,"partial");
   assert.equal(m.chrome.storage.local.data.cw_last_status.result.accepted,1);
   const gate=(await message(m,{type:"CW_APPROVALS"})).platforms.jd;
-  assert.equal(gate.approved,false);
-  assert.equal(m.chrome.storage.local.data.cw_approvals.jd.requiresReview,true);
-  assert.match(m.chrome.storage.local.data.cw_last_status.message,/运行采集检查/);
+  assert.equal(gate.approved,true);
+  assert.match(m.chrome.storage.local.data.cw_last_status.message,/采集结果已提交/);
 });
 
 test("a full scheduled result cancels its one-shot finish alarm and removes progress state", async () => {
@@ -670,7 +669,7 @@ test("custom selectors, revoked rules and a prior safety issue block scheduled a
     assert.equal(m.created.length, 0);
   }
 });
-test("default scan submits stable prices but identification failure requires manual review before another default scan", async () => {
+test("partially recognized carts keep stable prices and the built-in rule remains enabled", async () => {
   const m=model({preapproved:false});await boot(m);
   assert.equal((await message(m,{type:"CW_DEFAULT_SCAN",platform:"jd"})).ok,true);
   const data={...payload(),status:"partial",coverage:"partial",errors:["一行商品无法识别"],diagnostics:[{code:"invalid_row",frames:[]}]};
@@ -680,17 +679,63 @@ test("default scan submits stable prices but identification failure requires man
   assert.equal(posted.items.length,1);
   assert.equal(posted.items[0].product_id,"123");
   const gate=(await message(m,{type:"CW_APPROVALS"})).platforms.jd;
-  assert.equal(gate.approved,false);
-  assert.equal(Object.hasOwn(gate,"canUseDefault"),false);
-  assert.equal(m.chrome.storage.local.data.cw_approvals.jd.requiresReview,true);
-  const scans=m.requests.filter(x=>x.url.endsWith("/scan")).length;
-  assert.equal((await message(m,{type:"CW_DEFAULT_SCAN",platform:"jd"})).ok,false);
-  assert.equal(m.requests.filter(x=>x.url.endsWith("/scan")).length,scans);
-  await alarm(m);
+  assert.equal(gate.approved,true);
   const latest=(await message(m,{type:"CW_STATUS"})).last;
   assert.equal(latest.platform,"jd");
   assert.equal(latest.status,"partial");
-  assert.match(latest.message,/默认规则遇到无法识别/);
+  assert.match(latest.message,/采集结果已提交/);
+});
+test("first-run pairing uses only the installed extension resource and existing pairing survives reconnect", async () => {
+  const m = model({preapproved: false, seed: {cw_config: undefined}});
+  const code = "cw_link_9876_" + "b".repeat(43);
+  const fetch = m.fetch;
+  let exchanges = 0;
+  m.fetch = async (url, options) => {
+    if (url === "chrome-extension://cartwatch-test/cartwatch-pairing.local.json") return {ok: true, json: async () => ({code})};
+    if (url === "http://127.0.0.1:9876/api/v1/pairing/redeem") {
+      exchanges++;
+      assert.deepEqual(JSON.parse(options.body), {code});
+      return {ok: true, json: async () => ({token: TOKEN})};
+    }
+    return fetch(url, options);
+  };
+  await boot(m);
+  const saved = m.chrome.storage.local.data.cw_config;
+  assert.equal(saved.baseUrl, "http://127.0.0.1:9876");
+  assert.equal(saved.token, TOKEN);
+  assert.deepEqual(m.chrome.storage.local.data.cw_ready_platforms, []);
+  assert.equal((await message(m, {type:"CW_RECONNECT"})).ok, true);
+  assert.equal(exchanges, 1);
+  assert.equal(m.created.length, 0);
+});
+test("one scan action retries login failure as a read-only check and requires a click to resume", async () => {
+  const m = model({preapproved: false});
+  const fetch = m.fetch;
+  let held = false;
+  m.fetch = async (url, options) => {
+    const response = await fetch(url, options);
+    if (url.endsWith("/state")) return {ok: true, json: async () => ({extension_protocol: 3, safety: {jd: {manual_hold: held}}})};
+    return response;
+  };
+  await boot(m);
+  const scan = {type: "CW_SMART_SCAN", platform: "jd"};
+  assert.equal((await message(m, scan)).mode, "scan");
+  assert.equal((await result(m, {payload:{status:"needs_login",coverage:"unknown",expected_count:null,items:[],errors:["请先登录"]}})).ok, true);
+  held = true;
+  assert.equal((await message(m, {type:"CW_STATUS"})).last.status, "needs_login");
+  assert.equal(m.closed.length, 0);
+  assert.equal((await message(m, scan)).mode, "check");
+  assert.equal(m.sent.at(-1).message.mode, "check");
+  assert.equal((await result(m, {payload: {...payload(), errors: []}})).ok, true);
+  const gate = (await message(m, {type:"CW_STATUS"})).approvals.jd;
+  assert.equal(gate.approved, true);
+  assert.equal(gate.preview.needsResume, true);
+  assert.equal(m.requests.some(request => request.url.endsWith("/resume")), false);
+  const resume = {type:"CW_RESUME_REVIEWED", platform:"jd", runId:gate.preview.runId};
+  assert.equal((await message(m, resume)).ok, true);
+  assert.equal((await message(m, resume)).ok, false);
+  assert.equal(m.requests.filter(request => request.url.endsWith("/resume")).length, 1);
+  assert.equal(m.requests.filter(request => request.url.endsWith("/scan")).length, 2);
 });
 test("risk results after default scanning require review and cannot re-enable default scanning", async () => {
   for(const status of ["needs_login","verification_required","adapter_unmatched"]){
@@ -769,6 +814,22 @@ test("check queues while a normal scan is active without invalidating it and rep
   assert.match(state.platforms.jd.preview.errors[0], /人工验证/);
   assert.equal(state.platforms.jd.preview.canApprove, false);
   assert.equal(m.tabs.has(tab.id), true);
+});
+
+test("a queued check that expires reports failure to both popup and settings", async () => {
+  const m = model({seed:{cw_check_request:{id:"expired-check", platform:"jd",
+    key:await acceptanceKey(CFG,"jd"), expires_at:new Date(Date.now()-1000).toISOString()},
+    cw_last_status:{status:"check_pending", platform:"jd", message:"检查已受理，等待当前浏览器任务结束"}}});
+  await boot(m);
+  const {last} = await message(m, {type:"CW_STATUS"});
+  const {pending, platforms} = await message(m, {type:"CW_APPROVALS"});
+  assert.deepEqual(pending, []);
+  assert.equal(last.platform, "jd");
+  assert.equal(last.status, "failed");
+  assert.equal(last.check, true);
+  assert.match(last.message, /等待超过时限/);
+  assert.deepEqual(platforms.jd.preview.errors, [last.message]);
+  assert.equal(m.created.length, 0);
 });
 
 test("Taobao stable sample can be reviewed even when other products were skipped", async () => {

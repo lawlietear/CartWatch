@@ -9,9 +9,18 @@
     <div id="latest" class="notice">暂未开始采集。</div>
     <button id="dashboard" class="full" type="button"><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#chart-bar"></use></svg><span id="dashboard-label">打开控制台</span><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#arrow-right"></use></svg></button>
     <div class="actions"><button id="scan-jd" class="secondary" type="button">扫描京东</button><button id="scan-taobao" class="secondary" type="button">扫描淘宝</button></div>
-    <button id="options" class="utility full" type="button"><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#gear-six"></use></svg>插件设置</button>
+    <div id="scan-next" class="actions" hidden><button id="review" class="secondary" type="button" hidden>核对样本</button><button id="resume" class="secondary" type="button" hidden>恢复此平台采集</button></div>
     <p id="status" role="status" aria-live="polite"></p>
-    <p id="scan-help" class="hint">遇到登录或验证时，请处理保留的标签。采集检查可从扩展设置发起，正式采集请在控制台恢复。</p>
+    <p id="scan-help" class="hint"></p>
+    <div class="actions">
+      <button id="reconnect" class="utility" type="button">重新连接</button>
+      <button id="options" class="utility" type="button"><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#gear-six"></use></svg>插件设置</button>
+    </div>
+    <details id="connection-help" hidden><summary>怎样获取临时连接码？</summary>
+      <p>先启动 CartWatch，再到你部署 CartWatch 的根目录，打开对应文件。脚本会把临时连接码复制到剪贴板。</p>
+      <ul><li>Windows：扩展在 <code>runtime/app/extension</code>，取码打开 <code>Copy Pairing Code.cmd</code>。</li><li>Mac：扩展在 <code>extension</code>，取码打开 <code>scripts/复制配对码.command</code>。固定部署取码用 <code>runtime/app/scripts/复制配对码.command</code>。</li></ul>
+      <button id="enter-code" class="secondary full" type="button">输入临时连接码</button>
+    </details>
   </main>
   <script type="module" src="popup.mjs"></script>
 </body></html>

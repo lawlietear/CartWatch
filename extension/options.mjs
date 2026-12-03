@@ -2,49 +2,33 @@ import {replaySample} from "./replay-core.mjs";
 import {DEFAULT_CONFIG, STORAGE, validateConfig} from "./common.mjs";
 const $ = id => document.getElementById(id);
 const status = (text, error = false) => { $("status").textContent = text; $("status").classList.toggle("error", error); };
+let cfg = validateConfig((await chrome.storage.local.get(STORAGE.config))[STORAGE.config] || DEFAULT_CONFIG);
+let connected = Boolean(cfg.token);
 function collect() {
-  const selectors = {};
-  for (const platform of ["jd", "taobao"]) {
-    try { selectors[platform] = JSON.parse($(platform + "-selectors").value.trim() || "{}"); }
-    catch { throw new Error(`${platform === "jd" ? "京东" : "淘宝"}选择器不是有效 JSON`); }
-  }
-  const cfg = validateConfig({baseUrl: $("base-url").value, token: $("token").value,
-    accountKey: $("account-key").value, regionKey: $("region-key").value, selectors});
-  for (const [platform, overrides] of Object.entries(cfg.selectors)) {
-    for (const [key, values] of Object.entries(overrides)) {
-      if (!Array.isArray(values) || key.endsWith("Attributes")) continue;
-      for (const selector of values) {
-        try { document.querySelector(selector); }
-        catch { throw new Error(`${platform} 的 ${key} 包含无效 CSS 选择器`); }
-      }
-    }
-  }
-  return cfg;
+  return validateConfig({baseUrl: $("base-url").value, token: $("token").value.trim() || cfg.token,
+    accountKey: $("account-key").value, regionKey: $("region-key").value, selectors: cfg.selectors});
+}
+function renderConnection() {
+  $("first-pairing-platforms").hidden = connected;
+  $("connection-settings").open = !connected;
+  $("base-url").value = cfg.baseUrl;
+  $("token").value = "";
+  $("account-key").value = cfg.accountKey;
+  $("region-key").value = cfg.regionKey;
 }
 async function action(type) {
-  const cfg = collect();
-  if (!cfg.token) throw new Error("请输入配对码");
-  await send({type: "CW_TEST", config: cfg});
-  if (type === "CW_TEST") { status("本机连接正常。"); return; }
   const readyPlatforms = [...document.querySelectorAll('[name="ready-platform"]:checked')].map(input => input.value);
-  const response = await send({type, config: cfg, ...(!connected ? {readyPlatforms} : {})});
-  connected = true;
-  $("first-pairing-platforms").hidden = true;
-  $("connection-settings").open = false;
+  const response = await send(type === "CW_RECONNECT" ? {type} : {type, config: collect(), readyPlatforms});
+  cfg = validateConfig((await chrome.storage.local.get(STORAGE.config))[STORAGE.config]);
+  connected = Boolean(cfg.token);
+  renderConnection();
   await renderApprovals();
   if (response.warning) { status(response.warning, true); return; }
   status("已连接本机服务。");
 }
 $("settings-form").addEventListener("submit", event => { event.preventDefault(); action("CW_CONFIG_SAVE").catch(e => status(e.message, true)); });
-$("test-connection").addEventListener("click", () => action("CW_TEST").catch(e => status(e.message, true)));
-const cfg = {...DEFAULT_CONFIG, ...(await chrome.storage.local.get(STORAGE.config))[STORAGE.config]};
-let connected = Boolean(cfg.token);
-$("first-pairing-platforms").hidden = connected;
-$("connection-settings").open = !connected;
-$("base-url").value = cfg.baseUrl; $("token").value = cfg.token;
-$("account-key").value = cfg.accountKey; $("region-key").value = cfg.regionKey;
-for (const platform of ["jd", "taobao"]) $(platform + "-selectors").value = JSON.stringify(cfg.selectors?.[platform] || {}, null, 2);
-$("default-selectors").textContent = JSON.stringify(CartWatchExtractor.DEFAULTS, null, 2);
+$("reconnect").addEventListener("click", () => action("CW_RECONNECT").catch(e => status(e.message, true)));
+renderConnection();
 
 async function send(message) {
   const reply = await chrome.runtime.sendMessage(message);
@@ -84,7 +68,7 @@ async function renderApprovals() {
       : "请逐项核对后确认。";
     note.textContent = !connected ? "连接本机后可检查。"
       : waitingLogin ? "登录并确认购物车可打开后，点击扫描。后续按工作台计划采集。" : state.approved
-      ? "定时采集按工作台的计划执行，也可以立即扫描一次。" : "运行采集检查，再对照保留的购物车标签。";
+      ? "可扫描一次，或等待已开启的定时采集。" : "点击扫描，先试读并显示可核对的样本。";
     card.append(note);
     const buttons = document.createElement("div"); buttons.className = "actions";
     const more = document.createElement("details");
@@ -100,22 +84,23 @@ async function renderApprovals() {
             const saved = validateConfig((await chrome.storage.local.get(STORAGE.config))[STORAGE.config] || DEFAULT_CONFIG);
             if (JSON.stringify(collect()) !== JSON.stringify(saved)) throw new Error("设置有未保存修改，请先保存后再检查或批准");
           }
-          await send({type, platform, runId: state.preview?.runId, confirmed: type === "CW_APPROVE"});
+          const result = await send({type, platform, runId: state.preview?.runId, confirmed: type === "CW_APPROVE"});
           if (type === "CW_APPROVE") {
-            $("approval-status").textContent = "验收已保存，正在安排扫描。";
-            try {
-              await send({type: "CW_SCAN", platform});
-              $("approval-status").textContent = "验收已保存，扫描任务已加入。";
-            } catch (e) {
-              $("approval-status").textContent = "验收已保存。扫描提示：" + e.message;
-            }
+            $("approval-status").textContent = state.preview.needsResume
+              ? "样本已确认。可以恢复此平台采集。"
+              : "样本已确认，可以开始正式扫描。";
           } else if (type === "CW_CHECK") showCheckFeedback(platform, "检查已受理，等待试读。");
-          else $("approval-status").textContent = {CW_SCAN: "扫描任务已加入。", CW_REVOKE: "已停用此平台规则。"}[type];
+          else $("approval-status").textContent = {
+            CW_SMART_SCAN: result.mode === "check" ? "页面检查已安排。" : "扫描任务已加入。",
+            CW_RESUME_REVIEWED: "平台已恢复。正式采集按原有冷却和计划执行。",
+            CW_REVOKE: "已停用此平台规则。",
+          }[type];
           await renderApprovals();
         } catch (e) {
           if (type === "CW_CHECK") showCheckFeedback(platform, e.message, true);
           else $("approval-status").textContent = e.message;
-          button.disabled = false;
+        } finally {
+          button.disabled = !enabled;
         }
       }); parent.append(button);
     };
@@ -132,16 +117,18 @@ async function renderApprovals() {
       }
       wrap.append(table); (state.approved ? more : card).append(wrap);
     }
+    act("扫描" + (platform === "jd" ? "京东" : "淘宝"), "CW_SMART_SCAN", connected);
+    if (state.approved && state.preview?.needsResume && state.preview.canApprove) {
+      act("恢复此平台采集", "CW_RESUME_REVIEWED", connected && !checking);
+    }
+    act("运行采集检查", "CW_CHECK", connected && !pending && !checking, more);
     if (state.approved) {
-      act(waitingLogin ? "登录后扫描" : "扫描一次", "CW_SCAN", connected);
-      act("运行采集检查", "CW_CHECK", connected && !pending && !checking, more);
       act(state.mode === "default" ? "停用默认规则" : "撤销验收", "CW_REVOKE", connected, more);
-    } else {
-      act("运行采集检查", "CW_CHECK", connected && !pending && !checking);
-      if (state.preview?.canApprove && !pending) act("核对无误，批准并扫描", "CW_APPROVE", connected && !checking);
+    } else if (state.preview?.canApprove && !pending) {
+      act("确认样本", "CW_APPROVE", connected && !checking);
     }
     card.append(buttons);
-    if (state.approved) card.append(more);
+    card.append(more);
     const feedback = document.createElement("p");
     feedback.dataset.checkStatus = platform; feedback.setAttribute("role", "status");
     const phases = {opening: "正在打开购物车…", navigating: "等待购物车页面加载…", collecting: "正在读取商品样本…", upload: "正在保存检查结果…"};
@@ -153,7 +140,7 @@ async function renderApprovals() {
         ? `已取得 ${preview.samples.length} 件样本。${preview.canApprove ? reviewHint : "样本未达到批准条件。"}${preview.errors.length ? " " + preview.errors.join("；") : ""}`
         : preview.errors.join("；") || "未读到可核验的商品样本，请检查购物车页面。" : local?.text || "";
     feedback.classList.toggle("error", Boolean(!checking && !pending && (local?.error || preview && !preview.samples.length)));
-    (state.approved ? more : card).append(feedback);
+    card.append(feedback);
     $("approval-platforms").append(card);
   }
 }

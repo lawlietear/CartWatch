@@ -7,6 +7,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   regionKey: "default", selectors: {jd: {}, taobao: {}},
 });
 export const ALARM_NAME = "cartwatch-poll";
+export const PAIRING_RESOURCE = "cartwatch-pairing.local.json";
 export const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 export const STORAGE = Object.freeze({config: "cw_config", active: "cw_active_job", last: "cw_last_status", worker: "cw_worker_id", approvals: "cw_approvals", previews: "cw_previews", checkRequest: "cw_check_request", evidence: "cw_evidence", readyPlatforms: "cw_ready_platforms"});
 

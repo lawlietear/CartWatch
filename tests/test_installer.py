@@ -203,9 +203,7 @@ class InstallerTests(unittest.TestCase):
         result = subprocess.run(["/bin/bash", str(wrapper)], env=dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ.get("PATH", ""), CARTWATCH_TEST_ARGS=str(output)), capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         arguments = output.read_text().splitlines()
-        self.assertEqual(arguments.count(str(data)), 2)
-        self.assertIn("pairing", arguments)
-        self.assertIn("serve", arguments)
+        self.assertEqual(arguments, ["-m", "cartwatch", "--data-dir", str(data), "serve", "--pair-extension"])
 
     def test_uninstall_keeps_plist_when_service_cannot_be_stopped(self):
         _, data, plist, original_plist = self.install_old()

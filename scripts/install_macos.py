@@ -43,7 +43,7 @@ def install_files(source: Path, base: Path, python: str, *, before_replace=None)
             if candidate.is_dir():
                 shutil.copytree(
                     candidate, staging / name,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules", ".DS_Store"),
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules", ".DS_Store", "cartwatch-pairing.local.json"),
                 )
         for name in ("README.md", "CONTRACT.md"):
             if (source / name).is_file():
@@ -196,10 +196,8 @@ def main(argv: list[str] | None = None) -> int:
             print(shlex.join([python, "-m", "cartwatch", "--data-dir", str(data), "serve"]))
         else:
             print("已向 macOS 提交后台服务启动请求；请用 doctor 检查服务及插件状态。")
-        pairing = subprocess.run(
-            [python, "-m", "cartwatch", "--data-dir", str(data), "pairing"], cwd=app, timeout=15, check=False
-        )
-        return pairing.returncode
+        print("请从 CartWatch 扩展连接。需要临时连接码时，打开：", app / "scripts" / "复制配对码.command")
+        return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         rollback_errors = []
         if attempted_load:

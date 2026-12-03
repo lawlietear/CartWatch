@@ -213,10 +213,12 @@ try{
    if(m.type==='CW_DEFAULT_SCAN'){window.__gates[m.platform]={...window.__gates[m.platform],approved:true,mode:'default'};return {ok:true};}
    if(m.type==='CW_REVOKE'){window.__gates[m.platform].approved=false;return {ok:true};}
    if(m.type==='CW_CHECK'){window.__checks++;window.__pending=[{id:'check',platform:m.platform}];return {ok:true};}
-   if(m.type==='CW_SCAN')return {ok:true};
+   if(m.type==='CW_SMART_SCAN')return {ok:true,mode:'scan'};
    if(m.type==='CW_EVIDENCE')return {ok:true,records:[sample]};
-   if(m.type==='CW_CONFIG_SAVE'){window.__cfg=m.config;return {ok:true};}
-   if(m.type==='CW_TEST'&&window.__rejectConnection)return {ok:false,error:'配对码无效'};
+   if(m.type==='CW_CONFIG_SAVE'){
+    if(window.__rejectConnection)return {ok:false,error:'配对码无效'};
+    window.__cfg=m.config;return {ok:true};
+   }
    if(m.type==='CW_EVIDENCE_CLEAR'||m.type==='CW_TEST')return {ok:true};
    return {ok:false,error:'unsupported'};
   }}};
@@ -224,36 +226,43 @@ try{
  await page.addScriptTag({content:'(async()=>{'+src('options.mjs').replace(/^import .*;\s*$/gm,'')+'})().catch(e=>{window.__initError=e.message;});'});
  await page.getByText('京东 · 待验收',{exact:true}).waitFor();
  await page.getByText('淘宝 · 可直接扫描',{exact:true}).waitFor();
- assert.equal(await page.getByRole('button',{name:'扫描一次'}).count(),1);
- assert.match(await page.locator('#approval-platforms article').nth(1).innerText(),/也可以立即扫描一次/);
+ assert.equal(await page.getByRole('button',{name:'扫描京东',exact:true}).count(),1);
+ assert.equal(await page.getByRole('button',{name:'扫描淘宝',exact:true}).count(),1);
+ assert.equal(await page.locator('#jd-selectors,#taobao-selectors').count(),0);
  assert.equal(await page.locator('#approval-platforms article').nth(1).locator('details[open]').count(),0);
  assert.equal(await page.evaluate(()=>window.__messages.some(message=>message.type==='CW_DEFAULT_SCAN')),false);
  pass('配对后内置规则显示可直接扫描；规则检查与停用收在折叠项中');
- await page.getByRole('button',{name:'扫描一次'}).click();
- assert.equal(await page.evaluate(()=>window.__messages.filter(message=>message.type==='CW_SCAN').length),1);
+ await page.getByRole('button',{name:'扫描淘宝',exact:true}).click();
+ await page.getByText('扫描任务已加入。',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>window.__messages.filter(message=>message.type==='CW_SMART_SCAN').length),1);
+ assert.equal(await page.getByRole('button',{name:'扫描淘宝',exact:true}).isEnabled(),true);
+ await page.getByRole('button',{name:'扫描淘宝',exact:true}).click();
+ await page.waitForFunction(()=>window.__messages.filter(message=>message.type==='CW_SMART_SCAN').length===2);
  const ruleDetails=page.locator('#approval-platforms article').nth(1).locator('details');
  await ruleDetails.locator('summary').click();
  await page.getByRole('button',{name:'停用默认规则'}).waitFor({state:'visible'});
- await page.getByRole('button',{name:'运行采集检查'}).nth(1).waitFor({state:'visible'});
+ await page.getByRole('button',{name:'运行采集检查'}).waitFor({state:'visible'});
  await page.evaluate(()=>window.__messages=[]);
  assert.equal(await page.locator('#approval-platforms img').count(),0);assert.equal(await page.evaluate(()=>window.__attack),undefined);
  assert.match(await page.locator('#approval-platforms table').textContent(),/123.00/);
  pass('验收表正确展示商品/SKU/规格/数量/原文/解析价，文本不能注入HTML');
  page.on('dialog',dialog=>dialog.accept());
- await page.getByRole('button',{name:'核对无误，批准并扫描'}).first().click();await page.getByText('京东 · 已验收',{exact:true}).waitFor();
- assert.deepEqual(await page.evaluate(()=>window.__messages.filter(m=>m.type==='CW_APPROVE'||m.type==='CW_SCAN').map(m=>[m.type,m.platform])),[['CW_APPROVE','jd'],['CW_SCAN','jd']]);
+ await page.getByRole('button',{name:'确认样本'}).first().click();await page.getByText('京东 · 已验收',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>window.__messages.filter(m=>m.type==='CW_APPROVE'||m.type==='CW_SMART_SCAN').map(m=>[m.type,m.platform])),[['CW_APPROVE','jd']]);
  await page.evaluate(()=>window.__messages=[]);
  await page.locator('#approval-platforms article').first().locator('details summary').click();
  await page.getByRole('button',{name:'撤销验收'}).first().click();await page.getByText('京东 · 待验收',{exact:true}).waitFor();
- pass('显式批准后直接发起一次手动扫描，撤销按钮清除验收状态');
+ pass('确认样本后可另行正式扫描，撤销按钮清除验收状态');
  await page.getByText('本机连接设置',{exact:true}).click();
  await page.getByText('服务地址、账号与地区',{exact:true}).click();
  await page.evaluate(()=>{window.__rejectConnection=true;});
  await page.getByRole('button',{name:'保存并连接'}).click();
  await page.getByText('配对码无效',{exact:true}).waitFor();
- assert.equal(await page.evaluate(()=>window.__messages.some(m=>m.type==='CW_CONFIG_SAVE')),false);
+ assert.equal(await page.evaluate(()=>window.__cfg.accountKey),'personal');
  pass('配对校验失败时保留当前设置');
- await page.locator('#region-key').fill('unsaved');await page.getByRole('button',{name:'运行采集检查'}).first().click();
+ const jdSettings=page.locator('[data-platform=jd]');
+ if(!await jdSettings.locator('details[open]').count())await jdSettings.locator('details summary').click();
+ await page.locator('#region-key').fill('unsaved');await jdSettings.getByRole('button',{name:'运行采集检查'}).click();
  await page.getByText('设置有未保存修改，请先保存后再检查或批准').waitFor();
  assert.equal(await page.evaluate(()=>window.__checks),0);await page.locator('#region-key').fill('jinan');
  pass('未保存配置不能错误地运行旧配置检查');
@@ -268,7 +277,7 @@ try{
  });
  await checkFeedback.getByText('页面要求人工验证，请在保留的标签处理',{exact:true}).waitFor();
  assert.equal(await page.locator('[data-platform=jd]').getByRole('button',{name:'运行采集检查'}).isEnabled(),true);
- assert.equal(await page.locator('[data-platform=jd]').getByRole('button',{name:'核对无误，批准并扫描'}).count(),0);
+ assert.equal(await page.locator('[data-platform=jd]').getByRole('button',{name:'确认样本'}).count(),0);
  pass('京东检查按钮旁显示立即受理、读取中和验证失败，并可再次检查');
  await page.locator('#evidence summary').click();
  await page.locator('#import-evidence').setInputFiles({name:'fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema:1,records:[sample]}))});
@@ -276,7 +285,7 @@ try{
  await page.locator('#replay-selectors').fill('{"price":[".new-price"],"priceContext":[".new-price"]}');await page.locator('#replay-evidence').click();
  await page.waitForFunction(()=>document.querySelector('#evidence-status').textContent.includes('回放完成'));
  const replayed=JSON.parse(await page.locator('#replay-result').textContent());assert.equal(replayed[0].stableItems[0].price_fen,12300);
- assert.equal(await page.evaluate(()=>window.__messages.some(m=>m.type==='CW_CONFIG_SAVE'||m.type==='CW_SCAN')),false);
+ assert.equal(await page.evaluate(()=>window.__messages.some(m=>m.type==='CW_SMART_SCAN')),false);
  pass('设置页完成JSON导入和候选选择器回放，不保存配置或触发采集');
  await page.locator('#replay-result').evaluate(node=>node.textContent='离线回放成功：两帧均提取到 ¥123.00；结果仅供核验，不写入价格历史。');
  const screenshot=process.env.CARTWATCH_SCREENSHOT;
@@ -559,7 +568,6 @@ try{
  assert.ok(await page.locator('#dashboard .ui-icon').first().evaluate(icon=>icon.getBoundingClientRect().width>0));
  assert.ok(await page.locator('#scan-jd').isVisible());
  assert.ok(await page.locator('#scan-taobao').isVisible());
- assert.match(await page.locator('main').innerText(),/遇到登录或验证时/);
  assert.equal(await page.locator('.popup').evaluate(node=>getComputedStyle(node).getPropertyValue('--nav').trim()),'#1e2140');
  pass('插件弹出面板使用新品牌图标和深靛蓝导航，核心按钮保持可见');
  await page.evaluate(()=>{
@@ -567,19 +575,20 @@ try{
   window.setInterval=()=>0;
   window.chrome={runtime:{async sendMessage(message){
    window.__popupMessages.push(message);
-   if(message.type==='CW_STATUS')return {ok:true,configured:true,baseUrl:'http://127.0.0.1:8766',accountKey:'fixture',
+   if(message.type==='CW_STATUS')return {ok:true,configured:!window.__popupUnpaired,baseUrl:'http://127.0.0.1:8766',accountKey:'fixture',
     approvals:{jd:{approved:true},taobao:{approved:true,mode:'default'}},
     last:{status:'partial',count:124,message:'本轮读取 134 个不同商品编号，核验通过 124 行。',
      errors:['价格条件有变化 <b>需复核</b>','旧版无效凭据','此项不应展示'],at:'2026-12-01T02:03:04.000Z'}};
    if(message.type==='CW_OPEN_DASHBOARD')return {ok:true};
-   if(message.type==='CW_SCAN')return {ok:true};
+   if(message.type==='CW_SMART_SCAN')return {ok:true,mode:'scan'};
+   if(message.type==='CW_RECONNECT')return {ok:false,error:'未找到自动连接凭证'};
    return {ok:false,error:'unexpected popup message'};
   },openOptionsPage(){window.__optionsOpened=true;}}};
  });
  await page.addScriptTag({content:src('popup.mjs')});
  await page.locator('#latest strong').waitFor({state:'visible'});
  await page.waitForFunction(()=>document.querySelector('#scan-taobao').textContent.includes('扫描淘宝'));
- assert.match(await page.locator('#scan-help').innerText(),/点平台按钮可立即扫描/);
+ assert.match(await page.locator('#scan-help').innerText(),/点平台按钮即可扫描/);
  assert.equal(await page.locator('#scan-taobao').textContent(),'扫描淘宝');
  assert.equal((await page.locator('#latest strong').textContent()).trim(),'部分采集 · 124 条确认价格');
  const popupDetails=await page.locator('#latest > div').textContent();
@@ -592,8 +601,12 @@ try{
  await page.waitForFunction(()=>window.__popupMessages.some(message=>message.type==='CW_OPEN_DASHBOARD'));
  assert.deepEqual(await page.evaluate(()=>window.__popupMessages.map(message=>message.type)),['CW_STATUS','CW_OPEN_DASHBOARD']);
  await page.locator('#scan-taobao').click();
- await page.waitForFunction(()=>window.__popupMessages.some(message=>message.type==='CW_SCAN'));
- assert.equal(await page.evaluate(()=>window.__popupMessages.find(message=>message.type==='CW_SCAN').platform),'taobao');
+ await page.waitForFunction(()=>window.__popupMessages.some(message=>message.type==='CW_SMART_SCAN'));
+ assert.equal(await page.evaluate(()=>window.__popupMessages.find(message=>message.type==='CW_SMART_SCAN').platform),'taobao');
+ await page.locator('#reconnect').click();
+ await page.getByText('未找到自动连接凭证',{exact:true}).waitFor();
+ await page.getByText('Copy Pairing Code.cmd',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'输入临时连接码'}).click();
  await page.locator('#options').click();
  assert.equal(await page.evaluate(()=>window.__optionsOpened),true);
  pass('执行真实 popup.mjs 后按状态、件数、正文及两条问题显示摘要，打开控制台发送 CW_OPEN_DASHBOARD');

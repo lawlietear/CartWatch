@@ -14,6 +14,7 @@ thumbnails/
 *.sqlite3-*
 config.json
 config.lock
+cartwatch-pairing.local.json
 schedule-state.json
 runtime-state.json
 maintenance-state.json

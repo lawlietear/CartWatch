@@ -66,6 +66,35 @@ class HttpIntegration(unittest.TestCase):
         self.assertEqual(status, 200, data)
         return job_id, data
 
+    def test_connection_codes_are_local_single_use_and_expire(self):
+        issue = "/api/v1/pairing/issue"
+        redeem = "/api/v1/pairing/redeem"
+        origin = {"Origin": "chrome-extension://" + "a" * 32}
+        extension = Path(self.temp.name) / "extension"
+        self.server.pairing.publish(extension)
+        resource = extension / "cartwatch-pairing.local.json"
+        local = json.loads(resource.read_text())["code"]
+        self.assertEqual(self.request(issue, "POST", {}, auth=False)[0], 401)
+        manual = self.request(issue, "POST", {})[1]["code"]
+        self.assertTrue(local.startswith(f"cw_link_{self.port}_"))
+        self.assertNotEqual(local, manual)
+        self.assertEqual(self.request(redeem, "POST", {"code": local}, auth=False,
+                                      extra={"Origin": "https://outside.example"})[0], 403)
+        self.assertEqual(self.request(redeem, "POST", {"code": local}, auth=False,
+                                      extra={"Host": f"outside.example:{self.port}"})[0], 403)
+        status, reply, headers = self.request(redeem, "POST", {"code": local}, auth=False, extra=origin)
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["token"], self.cfg.get()["token"])
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertFalse(resource.exists())
+        self.assertEqual(self.request(redeem, "POST", {"code": local}, auth=False, extra=origin)[0], 401)
+        self.assertEqual(self.request(redeem, "POST", {"code": manual}, auth=False, extra=origin)[0], 200)
+        with patch("cartwatch.pairing.time.monotonic", return_value=1000):
+            expired = self.request(issue, "POST", {})[1]["code"]
+        with patch("cartwatch.pairing.time.monotonic", return_value=1900):
+            self.assertEqual(self.request(redeem, "POST", {"code": expired}, auth=False, extra=origin)[0], 401)
+        self.assertEqual(self.request("/api/v1/config")[0], 200)
+
     def test_trend_api_rejects_invalid_queries_and_returns_real_buckets(self):
         self.roundtrip(snapshot())
         item = self.request("/api/v1/items")[1]["items"][0]
