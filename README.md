@@ -1,8 +1,8 @@
-# CartWatch
+# CartWatch 0.5.0
 
 CartWatch 记录京东和淘宝网页购物车的价格。你可以分平台查看变价和历史趋势，关注商品、设置目标价，并按计划生成价格摘要。
 
-这是开发预览。程序和浏览器扩展在你的电脑上运行，工作台默认地址为 `http://127.0.0.1:8766/`。
+程序和浏览器扩展在你的电脑上运行，工作台默认地址为 `http://127.0.0.1:8766/`。
 
 ## 首次使用
 
@@ -21,7 +21,7 @@ mkdir -p runtime
 
 ### Windows
 
-源码包含 Windows 启动和打包脚本。用 Git 克隆本仓库，在根目录运行 `python scripts/build_windows.py` 制作 ZIP，再按说明启动。本仓库当前提供源码预览，原生 Windows 首次启动仍待实机验收。[Windows 使用说明](docs/WINDOWS.md)
+源码包含 Windows 启动和打包脚本。用 Git 克隆本仓库，在根目录运行 `python scripts/build_windows.py` 制作预览 ZIP，再按说明启动。原生 Windows 首次启动仍待实机验收。[Windows 使用说明](docs/WINDOWS.md)
 
 ### 连接浏览器
 

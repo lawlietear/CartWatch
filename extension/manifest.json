@@ -1,8 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CartWatch 本地购物车监测",
-  "version": "0.4.1",
-  "version_name": "0.4.1 · 京东分批加载修复",
+  "version": "0.5.0",
   "description": "在已登录的浏览器中监测京东和淘宝购物车。用内置规则开始扫描，遇到识别问题时对照样本，核验价格后保存至本机。",
   "permissions": [
     "alarms",

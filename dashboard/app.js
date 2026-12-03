@@ -145,7 +145,7 @@ async function refresh(loadSettings=false, afterEdit=false) {
     if (!token || version !== refreshVersion) return;
     state = nextState;
     lastConnectedAt=new Date().toISOString();
-    $('version-label').textContent=state.version||'0.4.0';
+    if(state.version)$('version-label').textContent=state.version;
     $('pairing').hidden=true; $('workspace').hidden=false;
     $('workspace-nav').hidden=false;$('workspace-settings').hidden=false;
     $('copy-token').hidden=usingSession;$('copy-token-help').hidden=!usingSession;
