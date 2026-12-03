@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "CartWatch 本地购物车监测",
+  "version": "0.4.1",
+  "version_name": "0.4.1 · 京东分批加载修复",
+  "description": "在已登录的浏览器中监测京东和淘宝购物车。用内置规则开始扫描，遇到识别问题时对照样本，核验价格后保存至本机。",
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs",
+    "scripting",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://cart.jd.com/*",
+    "https://cart.jd.hk/*",
+    "https://cart.taobao.com/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CartWatch",
+    "default_icon": {
+      "16": "icons/cartwatch-16.png",
+      "32": "icons/cartwatch-32.png",
+      "48": "icons/cartwatch-48.png",
+      "128": "icons/cartwatch-128.png"
+    }
+  },
+  "options_page": "options.html",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  },
+  "icons": {
+    "16": "icons/cartwatch-16.png",
+    "32": "icons/cartwatch-32.png",
+    "48": "icons/cartwatch-48.png",
+    "128": "icons/cartwatch-128.png"
+  }
+}

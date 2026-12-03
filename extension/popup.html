@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CartWatch</title><link rel="stylesheet" href="ui.css"></head>
+<body class="popup">
+  <header class="addon-nav"><span class="extension-brand"><img src="icons/cartwatch-48.png" width="31" height="31" alt="">CartWatch</span></header>
+  <main>
+    <h1>购物车监测</h1>
+    <p id="connection">正在读取状态…</p>
+    <div id="latest" class="notice">暂未开始采集。</div>
+    <button id="dashboard" class="full" type="button"><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#chart-bar"></use></svg><span id="dashboard-label">打开控制台</span><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#arrow-right"></use></svg></button>
+    <div class="actions"><button id="scan-jd" class="secondary" type="button">扫描京东</button><button id="scan-taobao" class="secondary" type="button">扫描淘宝</button></div>
+    <button id="options" class="utility full" type="button"><svg class="ui-icon" aria-hidden="true"><use href="icons/interface.svg#gear-six"></use></svg>插件设置</button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="scan-help" class="hint">遇到登录或验证时，请处理保留的标签，在控制台恢复平台，再运行采集检查。</p>
+  </main>
+  <script type="module" src="popup.mjs"></script>
+</body></html>

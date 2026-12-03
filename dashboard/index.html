@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CartWatch · 购物车价格观察</title><link rel="icon" href="/brand.png?v=10b" type="image/png"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><a class="skip-link" href="#main">跳到主要内容</a><div class="app-shell">
+<header class="app-nav"><div class="app-nav-inner">
+<div class="brand"><img src="/brand.png" width="40" height="40" alt=""><strong>CartWatch</strong></div>
+<nav id="workspace-nav" class="tabs" aria-label="工作台栏目" hidden>
+<button class="selected" data-tab="products" aria-current="page"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#shopping-cart"></use></svg>购物车</button>
+<button data-tab="reports"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#chart-bar"></use></svg>价格汇报</button>
+<button data-tab="runs"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#bell"></use></svg>运行与告警<span id="issue-count" class="nav-count" hidden>0</span></button>
+</nav>
+<button id="workspace-settings" class="quiet nav-settings" data-tab="settings" aria-label="设置与备份" hidden>
+<svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#gear-six"></use></svg><span>设置</span></button>
+</div></header>
+<main id="main">
+<section id="pairing" class="pairing" aria-labelledby="pair-heading">
+<div class="pair-intro"><img class="pair-mark" src="/brand.png" width="58" height="58" alt=""><p id="connection" role="status">本机工作台</p><h1 id="pair-heading">连接你的购物车</h1><p>输入配对码，查看商品和价格记录。</p></div>
+<div class="pair-access">
+<form id="pair-form">
+<label for="token">本机配对码</label>
+<input id="token" type="password" autocomplete="off" required placeholder="粘贴配对码" aria-describedby="pair-error">
+<p id="pair-error" class="error" role="alert" hidden></p>
+<label class="pair-remember"><input id="remember-browser" type="checkbox" checked>记住此浏览器 30 天</label>
+<button id="pair-submit" type="submit">连接工作台</button>
+</form>
+<div class="pair-help"><h2>怎样取得配对码？</h2><p>Mac 双击程序 scripts 里的「复制配对码.command」，Windows 双击「Copy Pairing Code.cmd」，再粘贴到这里。</p><p>插件已配对？直接点插件里的「打开控制台」。</p></div>
+</div></section>
+<div id="workspace" hidden>
+<div class="page-heading">
+  <div class="heading-main">
+    <div class="heading-title"><h1 id="page-title">价格时间轴</h1>
+      <div id="change-period" class="period-switch" role="group" aria-label="变价时间范围">
+        <button class="selected" data-change-hours="24" aria-pressed="true">24 小时</button>
+        <button data-change-hours="48" aria-pressed="false">48 小时</button>
+        <select id="axis-long-range" aria-label="时间轴长周期"><option value="">周/月/季/年</option><option value="168">近一周 · 7 天</option><option value="336">近两周 · 14 天</option><option value="720">近一月 · 30 天</option><option value="2160">近一季 · 90 天</option><option value="4320">近半年 · 180 天</option><option value="8760">近一年 · 365 天</option></select>
+      </div>
+    </div>
+    <p id="change-summary" class="ledger-summary" role="status"></p>
+  </div>
+  <div class="page-actions">
+    <span id="last-refresh" class="muted"></span>
+    <details id="sync-menu" class="menu-wrap"><summary><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#arrows-clockwise"></use></svg>同步</summary>
+      <div class="menu-sheet scan-actions"><button data-scan="jd" class="secondary">同步京东</button><button data-scan="taobao" class="secondary">同步淘宝</button></div>
+    </details>
+  </div>
+</div>
+<p id="collection-health" class="notice health-notice" role="status" hidden></p>
+<section id="products" class="tab-content">
+<div class="platform-picker" role="group" aria-label="购物车平台">
+  <button type="button" class="chip selected" data-platform="all" aria-pressed="true">全部平台 <span></span></button>
+  <button type="button" class="chip" data-platform="jd" aria-pressed="false">京东购物车 <span></span></button>
+  <button type="button" class="chip" data-platform="taobao" aria-pressed="false">淘宝购物车 <span></span></button>
+</div>
+<div class="ledger-toolbar">
+  <div class="view-tabs" role="group" aria-label="商品视图">
+    <button class="selected" data-view="timeline" aria-pressed="true">时间轴</button>
+    <button data-view="changes" aria-pressed="false">变价商品 <span id="change-count"></span></button>
+    <button data-view="focus" aria-pressed="false">重点关注 <span id="watched"></span></button>
+    <button data-view="all" aria-pressed="false">全部商品 <span id="count"></span></button>
+    <button data-view="review" aria-pressed="false">核价单</button>
+  </div>
+  <div class="ledger-tools">
+    <label class="search-box"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#magnifying-glass"></use></svg><input id="search" type="search" placeholder="搜索商品、规格或店铺" aria-label="搜索商品"></label>
+    <details id="item-filters" class="menu-wrap"><summary><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#funnel-simple"></use></svg>筛选<span id="filter-count" class="filter-count" hidden></span><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#caret-down"></use></svg></summary>
+      <div class="menu-sheet filter-sheet">
+        <label>商品状态<select id="item-filter" aria-label="筛选商品状态"><option value="all">全部状态</option><option value="down">期间有降价</option><option value="up">期间有涨价</option><option value="watched">启用价格提醒</option><option value="target">达到目标价</option><option value="stale">更新延迟</option></select></label>
+        <label>排序<select id="item-sort" aria-label="商品排序"><option value="decision" hidden>按核价理由</option><option value="priority" hidden>目标价与变价优先</option><option value="cart">购物车顺序</option><option value="changed" selected>最近变价</option><option value="recent">最近更新</option><option value="low">价格从低到高</option><option value="high">价格从高到低</option></select></label>
+        <div class="list-summary" aria-label="监控概况"><span>重点达标 <b id="targets">0</b></span><span>重点缺价 <b id="missing">0</b></span><span>更新延迟 <b id="stale" aria-describedby="freshness-label">0</b></span><small id="freshness-label" class="sr-only">按当前采集间隔判断</small></div>
+      </div>
+    </details>
+  </div>
+</div>
+<section id="price-timeline" aria-label="购物车价格时间轴" hidden>
+  <div id="axis-loading" class="empty" role="status" hidden><p></p><button type="button" class="secondary" hidden>重试</button></div>
+  <div class="axis-caption"><span id="axis-span"></span><button type="button" id="axis-low-only" aria-pressed="false" title="达到有效目标价，或在本时段不同的实测价格中处于最低价">只看达标或区间最低</button></div>
+  <div class="axis-sheet"><div class="axis-grid axis-head"><span>商品 / 规格</span><span class="axis-price-heading">当前采样价 <small>与近期低点比较</small></span><div class="axis-trend-heading" title="各商品按自己的实测区间绘图，采样缺口处断开"><div id="axis-clock"></div><span>最近变价</span></div></div>
+  <div id="axis-list"></div></div>
+  <div id="axis-empty" class="empty" hidden><h2 id="axis-empty-title"></h2><p>时间轴收录期间有变价、已加星或达到目标价的商品。</p><button id="axis-browse" class="secondary">查看全部商品</button> <button id="axis-search-all" class="quiet" hidden>在全部商品中查找</button></div>
+</section>
+<section id="buying-desk" aria-label="核价单" hidden>
+  <div class="desk-bar">
+    <div class="desk-modes" role="group" aria-label="核价队列">
+      <button type="button" data-desk-mode="ready" aria-pressed="true">优先核价 <span>0</span></button>
+      <button type="button" data-desk-mode="observe" aria-pressed="false">继续观察 <span>0</span></button>
+      <button type="button" data-desk-mode="verify" aria-pressed="false">待核实 <span>0</span></button>
+    </div>
+    <div class="desk-pager"><span id="desk-position" aria-live="polite"></span><button type="button" class="desk-prev" aria-label="上一件商品"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#arrow-right"></use></svg></button><button type="button" class="desk-next" aria-label="下一件商品"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#arrow-right"></use></svg></button></div>
+  </div>
+  <article id="desk-card" class="desk-hero" aria-labelledby="desk-title" hidden></article>
+  <div id="desk-empty" class="desk-empty" hidden></div>
+  <section id="desk-queue" class="desk-queue" aria-labelledby="queue-title" hidden><div class="desk-queue-heading"><h2 id="queue-title">核价清单</h2><span id="queue-total"></span></div><div id="desk-picks"></div></section>
+</section>
+<div class="table-wrap"><table class="ledger"><thead><tr><th scope="col">商品 / 规格</th><th scope="col">当前价格</th><th scope="col" id="net-heading">24 小时净变化</th><th scope="col">最近一次 / 变价记录</th></tr></thead><tbody id="items"></tbody></table></div>
+<div id="changes-empty" class="empty" hidden><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#clock-clockwise"></use></svg><h2 id="changes-empty-title"></h2><button class="secondary browse-all">查看全部商品</button></div>
+<div id="platform-empty" class="empty" hidden><h2></h2><p>可从「同步」采集这个平台，或等待下一轮定时采集。</p></div>
+<div id="focus-empty" class="empty" hidden><h2>挑几件你想重点关注的商品</h2><p>加星后可以回看价格历史，也会纳入定时简报。</p><button id="browse-items" class="secondary">查看全部商品</button></div>
+<div id="empty" class="empty"><h2>从第一次同步开始</h2><p>连接插件，在同一浏览器登录购物账号。点「扫描京东」或「扫描淘宝」，也可以等待已开启的定时任务。</p><p>遇到识别问题时，插件会提示你核对样本。</p></div>
+<div class="list-foot"><p class="muted table-note">净变化按同一购买条件下的可比采样计算。</p><span id="item-result-count" class="muted" role="status"></span></div>
+</section>
+<section id="reports" class="tab-content" hidden><div class="section-heading"><div><h2><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#receipt"></use></svg>最近一次汇报</h2><p id="agent-status" class="muted" role="status">尚未运行</p></div><button id="run-report">现在生成汇报</button></div><article id="report-content" class="report panel">尚未生成汇报。</article><p class="muted">未启用 Agent 时也会生成统计摘要。正文保存成功，不代表已经发送到聊天软件或手机。</p></section>
+<section id="runs" class="tab-content" hidden>
+  <section class="runs-current" aria-labelledby="runs-current-title">
+    <div class="runs-heading"><div><h2 id="runs-current-title">当前状态</h2><time id="runs-updated" class="muted"></time></div><button class="secondary" id="refresh" type="button">刷新状态</button></div>
+    <div class="runs-alerts" id="runs-alerts"><h3 id="runs-alert-heading"></h3><ul id="active-issues" hidden></ul></div>
+    <div id="safety-panel" aria-label="平台采集与保护状态"><div id="platform-cards"></div></div>
+    <details id="system-checks" class="runs-system"><summary><span>系统检查</span><small id="system-summary"></small></summary><div id="health-checks" class="health-grid"></div></details>
+  </section>
+  <section class="runs-history" aria-labelledby="runs-history-title">
+    <div class="runs-heading"><h2 id="runs-history-title">运行记录</h2><span class="muted">北京时间</span></div>
+    <div class="runs-views" role="group" aria-label="记录类型">
+      <button class="quiet" type="button" data-run-view="problem-log" aria-pressed="true" aria-controls="problem-log">采集问题</button>
+      <button class="quiet" type="button" data-run-view="jobs" aria-pressed="false" aria-controls="jobs">采集任务</button>
+      <button class="quiet" type="button" data-run-view="incident-list" aria-pressed="false" aria-controls="incident-list">故障与恢复</button>
+    </div>
+    <div id="problem-log" class="runs-records" aria-label="采集问题"></div>
+    <div id="jobs" class="runs-records" aria-label="采集任务" hidden></div>
+    <div id="incident-list" class="runs-records" aria-label="故障与恢复" hidden></div>
+    <div class="runs-pager" role="group" aria-label="运行记录分页"><span id="runs-page-label" class="muted" role="status"></span><div id="runs-page-controls" hidden><button class="secondary" id="runs-prev" type="button">上一页</button><button class="secondary" id="runs-next" type="button">下一页</button></div></div>
+  </section>
+</section>
+    <section id="settings" class="tab-content" hidden><div class="settings-grid"><form id="settings-form" class="panel"><h2><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#clock-clockwise"></use></svg>采集与汇报计划</h2><label class="toggle"><input type="checkbox" id="scan-enabled">开启定时采集</label><label for="interval">采集间隔（分钟）</label><input id="interval" type="number" min="15" max="1440" required><p class="muted">自动采集间隔最低15分钟。两平台串行，每平台滚动24小时最多32轮，手动采集也计入预算。</p><div class="inline"><label class="toggle"><input type="checkbox" id="jd-enabled">京东</label><label class="toggle"><input type="checkbox" id="taobao-enabled">淘宝</label></div><hr><label class="toggle"><input type="checkbox" id="reports-enabled">开启定时汇报</label><label for="report-mode">汇报方式</label><select id="report-mode"><option value="daily">每天指定时间</option><option value="interval">固定间隔汇报</option></select><label for="report-interval">循环汇报间隔（分钟，最低60）</label><input id="report-interval" type="number" min="60" max="1440" value="60" required><label for="report-hours">每份报告分析最近多少小时</label><input id="report-hours" type="number" min="1" max="168" value="24" required><label for="report-times">每日汇报时间（逗号分隔，仅每天模式生效）</label><input id="report-times" placeholder="09:00,20:30" required><label for="report-timezone">时区</label><input id="report-timezone" value="Asia/Shanghai" required><p class="muted">每日模式仅补执行半小时内错过的汇报；循环模式不补跑积压任务。每小时分析可设采集60分钟、循环汇报60分钟、分析范围1小时。受休眠、限频或暂停影响时会标记缺口。</p><button type="submit">保存计划</button></form><section class="panel"><h2><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#key"></use></svg>浏览器与本地 Agent</h2><h3>浏览器连接</h3><p id="extension-status">尚未收到插件心跳。</p><p>插件使用当前浏览器的登录状态；配对时填写本地服务地址和配对码。</p><div class="code" id="service-url"></div><button id="copy-token" class="secondary">复制插件配对码</button><p id="copy-token-help" class="muted" hidden>要连接新插件，Mac 双击程序 scripts 里的「复制配对码.command」，Windows 双击「Copy Pairing Code.cmd」，再粘贴到插件设置。</p><hr><h2>本地 Agent</h2><p id="agent-config">尚未配置。</p><p class="muted">在终端配置 Agent 命令后，下次汇报生效，详见 README。网页不会修改可执行命令。</p><button id="disconnect" class="quiet">断开本页面连接</button></section></div><div class="settings-grid settings-secondary">
+<form id="maintenance-form" class="panel"><h2><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#receipt"></use></svg>备份与记录保留</h2>
+<label class="toggle"><input id="backup-enabled" type="checkbox">开启每日自动备份</label>
+<div class="field-grid"><label>保留最近几份备份<input id="backup-keep" type="number" min="1" max="30" required></label><label>报告保留天数<input id="report-keep-days" type="number" min="1" max="365" required></label><label>最多归档报告数<input id="report-max-count" type="number" min="24" max="10000" required></label></div>
+<p class="muted">仅清理旧备份与报告归档，不删除商品价格历史。最近一份报告保留；正在生成的报告不清理。</p>
+<label class="toggle"><input id="notice-enabled" type="checkbox">开启独立故障与恢复通知</label>
+<p class="muted">不调用大模型。相同故障持续期间不重复通知，变化记录保留在“运行与告警”。通知通道为本机 macOS，不发送至手机或聊天软件。</p>
+<button type="submit">保存维护设置</button></form>
+<section class="panel"><h2><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#bell"></use></svg>备份与通知检查</h2><p id="backup-status" class="muted">等待读取备份状态。</p><div class="actions wrap"><button id="create-backup">立即备份</button><button id="test-notification" class="secondary">测试系统通知</button></div>
+<p id="notification-result" class="muted" role="status"></p><div id="backup-list" class="backup-list"></div>
+<p class="muted">备份含配对密钥和购物记录，未加密，仅保存在本机私有目录。不要公开分享。不含浏览器登录态与扩展异常样本。</p>
+<details><summary>如何恢复备份？</summary><p>在程序目录运行下面命令，将备份恢复到一个尚不存在的新目录；不会覆盖原数据。</p><code class="code block">python3 -m cartwatch restore 备份路径.zip --to 新的数据目录</code><p class="muted">恢复后采集、汇报与 Agent 默认关闭，核对数据后再启用。详细步骤见包内快速开始。</p></details></section>
+</div></section>
+</div><footer>CartWatch <span id="version-label">0.4.1</span> · 本机记录 · 时间均标注为北京时间</footer></main></div>
+<div id="trend-parking" hidden><section id="history-panel" class="inline-trend" aria-labelledby="history-title"><div class="section-heading"><h2 id="history-title">价格记录</h2><button id="close-history" class="quiet" aria-label="关闭趋势"><svg class="ui-icon" aria-hidden="true"><use href="/ui-icons.svg#x"></use></svg>关闭趋势</button></div><form id="trend-form" class="trend-controls">
+<label>观察范围<select id="trend-range"><option value="1" data-bucket="15">最近1小时</option><option value="6" data-bucket="15">最近6小时</option><option value="24" data-bucket="60" selected>最近24小时</option><option value="48" data-bucket="60">最近48小时</option><option value="168" data-bucket="60">最近7天</option><option value="336" data-bucket="360">最近两周</option><option value="720" data-bucket="1440">最近1个月</option><option value="2160" data-bucket="1440">最近3个月</option><option value="4320" data-bucket="4320">最近半年</option><option value="8760" data-bucket="10080">最近1年</option><option value="custom">自定义区间</option></select></label>
+<label>分段粒度<select id="trend-bucket"><option value="15">15分钟</option><option value="60" selected>每小时</option><option value="360">每6小时</option><option value="1440">每天</option><option value="4320">每3天</option><option value="10080">每7天</option></select></label>
+<div id="trend-custom" hidden><label>开始（北京时间）<input id="trend-start" type="datetime-local"></label><label>结束（北京时间）<input id="trend-end" type="datetime-local"></label></div><button type="submit">更新分析</button></form>
+<p id="trend-summary" class="notice" role="status"></p><div id="chart"></div><p class="muted">只比较当前规格、账号、数量、地区和价格类型。图上每个点为分段末次采样，横轴按实际时间。采样缺口处断线。</p><details class="raw-records"><summary>分段价格明细</summary><div id="trend-table"></div></details><details class="raw-records"><summary>最近200条原始记录（包含不同购买条件）</summary><div id="history-table"></div></details></section></div>
+<div id="toast" role="status" aria-live="polite" hidden></div></body></html>
