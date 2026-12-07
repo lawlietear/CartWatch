@@ -210,6 +210,7 @@ try{
    window.__messages.push(m);
    if(m.type==='CW_APPROVALS')return {ok:true,platforms:structuredClone(window.__gates),pending:window.__pending,checking:window.__checking};
    if(m.type==='CW_APPROVE'){window.__gates[m.platform].approved=true;return {ok:true};}
+   if(m.type==='CW_CONFIRM_LOGIN'){window.__gates[m.platform].ready=true;return {ok:true};}
    if(m.type==='CW_DEFAULT_SCAN'){window.__gates[m.platform]={...window.__gates[m.platform],approved:true,mode:'default'};return {ok:true};}
    if(m.type==='CW_REVOKE'){window.__gates[m.platform].approved=false;return {ok:true};}
    if(m.type==='CW_CHECK'){window.__checks++;window.__pending=[{id:'check',platform:m.platform}];return {ok:true};}
@@ -232,6 +233,14 @@ try{
  assert.equal(await page.locator('#approval-platforms article').nth(1).locator('details[open]').count(),0);
  assert.equal(await page.evaluate(()=>window.__messages.some(message=>message.type==='CW_DEFAULT_SCAN')),false);
  pass('配对后内置规则显示可直接扫描；规则检查与停用收在折叠项中');
+ await page.evaluate(()=>window.__gates.taobao.ready=false);
+ const loginCard=page.locator('#taobao');
+ await loginCard.getByText('淘宝 · 等待登录确认',{exact:true}).waitFor();
+ assert.equal(await loginCard.getByRole('link',{name:'打开购物车'}).getAttribute('href'),'https://cart.taobao.com/cart.htm');
+ await loginCard.getByRole('button',{name:'确认已登录'}).click();
+ await loginCard.getByText('淘宝 · 可直接扫描',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>window.__messages.filter(m=>m.type!=='CW_APPROVALS').map(m=>m.type)),['CW_CONFIRM_LOGIN']);
+ pass('登录确认有独立入口，确认时不触发手动扫描');
  await page.getByRole('button',{name:'扫描淘宝',exact:true}).click();
  await page.getByText('扫描任务已加入。',{exact:true}).waitFor();
  assert.equal(await page.evaluate(()=>window.__messages.filter(message=>message.type==='CW_SMART_SCAN').length),1);
@@ -299,6 +308,27 @@ try{
    <a class="_goodTitle_fixture_1" href="https://item.jd.com/${id}.html">测试商品 ${id}</a>
    <div class="_price-container_fixture_5"><span class="_p-price-cont_fixture_12"><span class="_price-normal_fixture_18">¥100.00</span></span></div>
    <div class="_cart-number_fixture_1"><input value="1"></div></div>`;
+ const levelPriceRow=(id,label)=>modernRow(id).replace('¥100.00</span></span>',
+   '¥144</span><span class="_price-icon_fixture_46">'+label+'</span></span>'
+   +'<span class="_project-price_fixture_31"><span class="_price-prim_fixture_36">¥149</span></span>');
+ const levelPrice=levelPriceRow('321','Lv1会员到手价');
+ await page.setContent(levelPrice);
+ await libraries();
+ const memberEvidence=await page.evaluate(()=>CartWatchEvidence.capture(document.querySelector('[data-rowgid]'),CartWatchExtractor.DEFAULTS.jd,'jd'));
+ data=await collect(levelPrice+levelPriceRow('322','Lv2会员到手价'),null,'check',{jdModern:true,simulatedMs:6000});
+ assert.deepEqual(data.items.map(item=>[item.product_id,item.price_fen,item.price_kind,item.price_text]),
+   [['321',14400,'jd_lv1_member_estimate','Lv1会员到手价 ¥144']]);
+ assert.ok(data.errors.includes('京东价格标签或币种无法确认，已跳过'));
+ assert.match(JSON.stringify(memberEvidence),/Lv1会员到手价/);
+ pass('京东按两帧确认明确的 Lv1 会员价，排除旁边的参考价和未验收的会员等级');
+ const flashPrice=levelPriceRow('329','秒杀价').replace('¥144','￥329.00').replace('¥149','¥399');
+ const flashCart='<div class="_cartNum_fixture_29"><span class="number">(2)</span></div>'
+   +'<div class="_infiniteScroll_center_fixture">'+modernRow('123')+flashPrice+'</div>';
+ data=await collect(flashCart,null,'scan',{jdModern:true,simulatedMs:6000});
+ assert.equal(data.coverage,'complete');assert.deepEqual(data.errors,[]);
+ assert.deepEqual(data.items.map(item=>[item.product_id,item.price_fen,item.price_kind]),
+   [['123',10000,'cart_display'],['329',32900,'jd_flash_sale_display']]);
+ pass('京东双帧核验秒杀价，正常价和活动价同轮完成覆盖');
  const modernCart='<div class="_cartNum_fixture_29"><span class="number">(2)</span></div>'
    +'<div class="_infiniteScroll_center_fixture" style="min-height:1800px">'+modernRow('123')+'</div>';
  data=await collect(modernCart,async page=>{
@@ -312,6 +342,24 @@ try{
  assert.equal(earlyJdPhases[earlyGrowth]?.rows,2);
  assert.ok(earlyAdvance<0||earlyGrowth<earlyAdvance,'record rows that arrive before the first actual scroll');
  pass('京东第二帧新增行等待下一对观察，完整覆盖时保留两个稳定价格');
+ const couponModal='<dialog aria-label="购物车优惠券"><button>领取优惠券</button></dialog>';
+ for(const persistent of [false,true]){
+   data=await collect(modernCart+couponModal,async page=>{
+     await page.evaluate(({persistent,next})=>{
+       const modal=document.querySelector('dialog');window.__couponClicks=0;
+       modal.addEventListener('click',()=>window.__couponClicks++);
+       setTimeout(()=>modal.showModal(),2100);
+       if(!persistent)setTimeout(()=>{
+         modal.close();document.querySelector('._infiniteScroll_center_fixture').insertAdjacentHTML('beforeend',next);
+       },5200);
+     },{persistent,next:modernRow('456')});
+   },'scan',{jdModern:true,earlyFinish:true,budget:22000,simulatedMs:24000});
+   assert.equal(data.coverage,persistent?'unknown':'complete');
+   assert.equal(data.items.length,persistent?1:2);
+   if(persistent)assert.match(data.errors.join(' '),/优惠券弹窗/);
+   assert.equal(await page.evaluate(()=>window.__couponClicks),0);
+ }
+ pass('京东优惠券弹窗短暂出现后继续读取，持续遮挡时返回具体原因与已核验价格');
  const modernJdRow=(id,unavailable=false)=>'<div class="_row_fixture_40 _good_fixture_6" data-rowgid="row-'+id+'" style="height:68px">'
    +'<input type="checkbox" '+(unavailable?'disabled':'')+'><a class="_goodTitle_fixture_1" href="https://item.jd.com/'+id+'.html">测试商品 '+id+'</a>'
    +(unavailable?'<div class="_flexPriceAndPromotion_fixture_61">商品补货中</div>':
@@ -378,6 +426,33 @@ try{
  assert.equal(movement.rows,18);assert.ok(movement.scroll_top>0);
  assert.equal(growth.rows,217);assert.ok(growth.elapsed_ms>movement.elapsed_ms);
  pass('京东首批布局延迟展开后仅推进一次，补齐217行并保留首次推进及新增批次诊断');
+
+ const growingList='<div class="_cartNum_fixture_29"><span class="number">(216)</span></div>'
+   +'<div class="_infiniteScroll_center_fixture">'
+   +Array.from({length:47},(_,i)=>modernJdRow(30001+i,i<7)).join('')
+   +'</div><footer style="height:4000px">列表后的推荐区域</footer>';
+ data=await collect(growingList,async page=>{
+   await page.evaluate(nextRows=>{
+     const list=document.querySelector('._infiniteScroll_center_fixture');
+     let advances=0;
+     window.addEventListener('scroll',()=>{
+       if(!scrollY)return;
+       advances++;
+       if(advances===1){
+         list.lastElementChild.style.height='1000px';
+       } else if(list.getBoundingClientRect().bottom<=innerHeight && list.children.length===47){
+         setTimeout(()=>list.insertAdjacentHTML('beforeend',nextRows),4000);
+       }
+     });
+     window.__advances=()=>advances;
+   },Array.from({length:169},(_,i)=>modernJdRow(30048+i,i<54)).join(''));
+ },'scan',{jdModern:true,earlyFinish:true,budget:22000,simulatedMs:24000});
+ assert.equal(data.coverage,'complete','the same 47 rows became taller after the first successful scroll');
+ assert.equal(data.items.length,155);
+ assert.deepEqual(data.availability_audit.first,data.availability_audit.second);
+ assert.equal(data.availability_audit.first.rows.length,61);
+ assert.equal(await page.evaluate(()=>window.__advances()),2);
+ pass('京东同批47行已推进后变高，重新对齐列表末端并完整核对216行');
 
  data=await collect(modernJdCart(),null,'scan',{jdModern:true,budget:16000,simulatedMs:18000});
  assert.equal(data.status,'partial');assert.equal(data.coverage,'partial');

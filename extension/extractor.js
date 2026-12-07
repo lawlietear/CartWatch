@@ -14,6 +14,8 @@
     ["补贴领后价", "jd_claimed_subsidy_estimate"],
     ["补贴价", "jd_subsidized_display"],
     ["会员到手价", "jd_member_estimate"],
+    ["Lv1会员到手价", "jd_lv1_member_estimate"],
+    ["秒杀价", "jd_flash_sale_display"],
     ["套装价", "jd_bundle_display"],
     ["套装到手价", "jd_bundle_estimate"],
   ]);

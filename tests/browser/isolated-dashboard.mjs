@@ -100,8 +100,8 @@ try{
  assert.equal(await page.locator('[data-view=review]').getAttribute('aria-pressed'),'true');
  await page.locator('#buying-desk').waitFor({state:'visible'});
  assert.equal(await page.locator('#desk-card').isVisible(),true);
- await page.locator('[data-view=changes]').click();
- assert.equal(await page.locator('[data-view=changes]').getAttribute('aria-pressed'),'true');
+ await page.locator('[data-view=all]').click();
+ assert.equal(await page.locator('[data-view=all]').getAttribute('aria-pressed'),'true');
  assert.equal(await itemRows().count(),1);
  await page.locator('[data-view=all]').click();
  assert.equal(await page.locator('.sidebar').count(),0);assert.equal(await page.locator('#overview-chart, #overview-item, #history-dialog').count(),0);
@@ -165,9 +165,12 @@ try{
  await collect(8100);await collect(8100);
  await page.locator('[data-tab=runs]').click();await page.locator('#refresh').click();
  await page.locator('[data-tab=products]').click();
- await page.locator('[data-view=changes]').click();
+ await page.locator('[data-view=all]').click();
+ await page.locator('#item-filters summary').click();
+  await page.locator('#item-filter').selectOption('changed');
+  await page.locator('#item-filters summary').click();
  await page.getByText('1 件商品 · 3 次变价',{exact:true}).waitFor();
- assert.equal(await page.locator('#change-count').textContent(),'1');
+ assert.equal(await itemRows().count(),1);
  assert.match(await itemRows().locator('.net-change').textContent(),/降 ¥19\.00/);
  assert.match(await itemRows().locator('.price-change').textContent(),/涨 ¥1\.00/);
  const changingDetail=await itemDetail(itemRows().first());

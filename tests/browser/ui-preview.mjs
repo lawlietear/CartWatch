@@ -229,8 +229,11 @@ try {
   assert.equal(await page.locator('[data-view=review]').getAttribute('aria-pressed'),'true');
   await page.locator('#buying-desk').waitFor({state:'visible'});
   assert.equal(await page.locator('#desk-card').isVisible(),true);
-  await page.locator('[data-view=changes]').click();
-  assert.equal(await page.locator('[data-view=changes]').getAttribute('aria-pressed'),'true');
+  await page.locator('[data-view=all]').click();
+  await page.locator('#item-filters summary').click();
+  await page.locator('#item-filter').selectOption('changed');
+  await page.locator('#item-filters summary').click();
+  assert.equal(await page.locator('[data-view=all]').getAttribute('aria-pressed'),'true');
   assert.ok(await page.locator('[data-change-hours="24"]').count());
   assert.ok(await page.locator('[data-change-hours="48"]').count());
   const brandIcon=page.locator('.brand img');
@@ -265,9 +268,11 @@ try {
   await page.waitForFunction(()=>/^\d+ 件商品 · \d+ 次变价$/.test(document.querySelector('#change-summary').textContent));
   assert.equal(await page.locator('#change-summary').textContent(),'0 件商品 · 0 次变价');
   assert.equal(await itemRows().count(),0,'a fresh synthetic cart has no price changes in the selected window');
-  await page.locator('#changes-empty').waitFor({state:'visible'});
-  assert.equal(await page.locator('#changes-empty-title').textContent(),'最近 24 小时未观察到变价。');
-  await page.locator('[data-view="all"]').click();
+  await page.locator('.no-matches').waitFor({state:'visible'});
+  assert.equal(await page.locator('.no-matches').textContent(),'所选区间内未观察到变价。');
+  await page.locator('#item-filters summary').click();
+  await page.locator('#item-filter').selectOption('all');
+  await page.locator('#item-filters summary').click();
   await itemRows().last().scrollIntoViewIfNeeded();
   await page.waitForFunction(()=>{
     const images=[...document.querySelectorAll('.product-thumbnail img')];
@@ -356,14 +361,13 @@ try {
   }
   assert.equal(await platformButton('all').locator('span').textContent(),String(mixedItems.length));
   for(const value of ['jd','taobao'])assert.equal(await platformButton(value).locator('span').textContent(),String(mixedByPlatform[value].length));
-  const allCounts=await page.locator('#change-count,#watched,#count').evaluateAll(nodes=>nodes.map(node=>node.textContent));
-  assert.deepEqual(allCounts,[String(changedItems(mixedItems).length),"4","5"]);
+  const allCounts=await page.locator('#watched,#count').evaluateAll(nodes=>nodes.map(node=>node.textContent));
+  assert.deepEqual(allCounts,["4","5"]);
   pass('全部平台、京东购物车和淘宝购物车常显，并标出各自商品数');
 
   const expectedItemsForView=(value,view)=>{
     const source=mixedByPlatform[value];
-    return view==='all'?source:view==='focus'?source.filter(item=>item.priority):view==='changes'?changedItems(source):
-      source.filter(item=>item.priority||changedItems([item]).length>0);
+    return view==='focus'?source.filter(item=>item.priority):view==='timeline'?changedItems(source):source;
   };
   async function visibleViewIds(view){
     if(view==='timeline')return page.locator('#axis-list > .axis-row').evaluateAll(rows=>rows.map(row=>row.dataset.itemId));
@@ -378,11 +382,10 @@ try {
     const products=mixedByPlatform[value],changes=changedItems(products),focus=products.filter(item=>item.priority);
     assert.equal(await page.locator('#count').textContent(),String(products.length));
     assert.equal(await page.locator('#watched').textContent(),String(focus.length));
-    assert.equal(await page.locator('#change-count').textContent(),String(changes.length));
     const latest=products.reduce((current,item)=>item.last_seen>current?item.last_seen:current,'');
     const expectedSample=await page.evaluate(value=>'最近采样 '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value)),latest);
     assert.equal(await page.locator('#last-refresh').textContent(),expectedSample,`${value} latest sample time follows the selected cart`);
-    for(const view of ['timeline','changes','focus','all','review']){
+    for(const view of ['timeline','focus','all','review']){
       await page.locator(`[data-view="${view}"]`).click();
       const expected=expectedItemsForView(value,view),visible=await visibleViewIds(view);
       assert.equal(await platformButton(value).getAttribute('aria-pressed'),'true',`${value} selection survives switching to ${view}`);
@@ -397,8 +400,14 @@ try {
         if(view!=='timeline')assert.equal(await page.locator('#item-result-count').textContent(),`显示 ${expected.length} / ${expected.length} 件`);
       }
     }
+    await page.locator('[data-view="all"]').click();
+    await page.locator('#item-filters summary').click();
+    await page.locator('#item-filter').selectOption('changed');
+    assert.deepEqual(new Set(await visibleViewIds('all')),new Set(changes.map(item=>String(item.id))));
+    await page.locator('#item-filter').selectOption('all');
+    await page.locator('#item-filters summary').click();
   }
-  pass('平台范围贯穿时间轴、变价、重点、全部和核价单；顶部数量、分母与采样时间同步');
+  pass('平台范围贯穿时间轴、重点、全部和核价单；全部商品变价筛选也遵从平台范围');
 
   await selectPlatform('jd');await page.locator('[data-view="timeline"]').click();
   const longTimeline=await api('timeline?hours=8760');
@@ -441,11 +450,14 @@ try {
   pass('清空普通筛选不改变平台，窄屏三个平台入口仍可见且页面无横向溢出，刷新保留选择');
   await platformButton('all').click();
 
-  await page.locator('[data-view="changes"]').click();
+  await page.locator('[data-view=all]').click();
+  await page.locator('#item-filters summary').click();
+  await page.locator('#item-filter').selectOption('changed');
+  await page.locator('#item-filters summary').click();
   await page.waitForFunction(()=>document.querySelectorAll('#items > tr.item-row').length>0);
   assert.equal(await findItem('机械键盘').count(),1,'multiple synthetic scans should put the changed keyboard in the change ledger');
   assert.match(await page.locator('#change-summary').textContent(),/次变价/);
-  pass('连续多轮商品变化进入默认变价清单');
+  pass('全部商品可筛选连续采样中出现的变价');
   await page.locator('[data-view="focus"]').click();
   assert.equal(await itemRows().count(),4);
   assert.equal(await page.locator('#missing').textContent(),'1','missing count includes starred products absent from the latest scan');
@@ -519,7 +531,7 @@ try {
     await page.setViewportSize({width,height:844});
     await page.locator('[data-tab="products"]').click();
     assert.equal((await checkNavigation(width,844)).selected,'products');
-    for(const view of ['changes','focus','all']){
+    for(const view of ['timeline','focus','all']){
       await page.locator('[data-view="'+view+'"]').click();
       const scroll=await page.evaluate(()=>({width:innerWidth,document:document.documentElement.scrollWidth,body:document.body.scrollWidth}));
       assert.ok(scroll.document<=width&&scroll.body<=width,`${view} at ${width}px overflows: ${JSON.stringify(scroll)}`);
@@ -576,7 +588,7 @@ try {
   await page.locator('[data-tab=products]').click();
   await page.locator('#platform-empty h2').waitFor({state:'visible'});
   assert.equal(await page.locator('#platform-empty h2').textContent(),'淘宝购物车暂无商品记录');
-  assert.equal(await page.locator('#count').textContent(),'0');assert.equal(await page.locator('#watched').textContent(),'0');assert.equal(await page.locator('#change-count').textContent(),'0');
+  assert.equal(await page.locator('#count').textContent(),'0');assert.equal(await page.locator('#watched').textContent(),'0');
   assert.equal(await page.locator('#item-result-count').textContent(),'显示 0 / 0 件');
   await page.reload({waitUntil:'domcontentloaded'});await page.locator('#workspace').waitFor({state:'visible'});await markSynthetic();
   await platformButton('taobao').waitFor({state:'visible'});

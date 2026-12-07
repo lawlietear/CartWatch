@@ -14,6 +14,13 @@ const JD_BATCH_PACING_RELEASE = "e6cb15e338918c37ac576b7196e9fd4f629b6677392b6cd
 const JD_BATCH_ADVANCE_RELEASE = "5c37fe52f20510f52059898a6ff88ba883e08c0ef136e0b1cc25916a56d65d5e";
 // Cart bounds, completion and scroll behavior changed without changing the accepted price rules.
 const CART_SCOPE_RELEASE = "390960da736fcefd7bc537668d88b8369fef80c0ccd6ec29f37233c956c1876c";
+// The new member price label changes JD only.
+const JD_LV1_MEMBER_RELEASE = "ed257020836058250c33eb7fbd87c14ebb50788e7108cb3501dd1920100ab875";
+// Only the scroll destination changed in this release.
+const JD_LIST_GROWTH_RELEASE = "44e23583079547e859eb87398312c3461a887c1a70e9c9305d1e643241926a57";
+const JD_RELOAD_RELEASE = "bc0d4d38213cb181d78f848e523af0fee40a3ae48fc62304cee5380fde4e603d";
+// The flash-sale label changes JD only.
+const JD_FLASH_SALE_RELEASE = "b4b848b9897fd6927a17de21847eb8ad0fe40e876a716406e0ffdcb32bdf3cc8";
 const PRIOR_TAOBAO_DIGEST = "0be2ce9fe2d98f4ff459aef4ada6c0558525976d821ed101b5cc8be43d0f4d33";
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
@@ -25,7 +32,10 @@ export async function acceptanceKey(raw, platform) {
   if (!["jd", "taobao"].includes(platform)) throw new Error("平台无效");
   const sameRules = [JD_ADAPTER_RELEASE, JD_BATCH_RELEASE, JD_FOREGROUND_RELEASE, JD_DELAYED_BATCH_RELEASE,
     JD_BATCH_PACING_RELEASE, JD_BATCH_ADVANCE_RELEASE, CART_SCOPE_RELEASE].includes(RULESET_DIGEST);
-  const rules = sameRules ? (platform === "taobao" ? PRIOR_TAOBAO_DIGEST : JD_ADAPTER_RELEASE) : RULESET_DIGEST;
+  const priceDigest = [JD_LIST_GROWTH_RELEASE, JD_RELOAD_RELEASE].includes(RULESET_DIGEST) ? JD_LV1_MEMBER_RELEASE : RULESET_DIGEST;
+  const taobaoRulesUnchanged = platform === "taobao" && (sameRules ||
+    [JD_LV1_MEMBER_RELEASE, JD_FLASH_SALE_RELEASE].includes(priceDigest));
+  const rules = taobaoRulesUnchanged ? PRIOR_TAOBAO_DIGEST : sameRules ? JD_ADAPTER_RELEASE : priceDigest;
   const scope = {platform, service: cfg.baseUrl, token: cfg.token, account: cfg.accountKey, region: cfg.regionKey,
     selectors: cfg.selectors[platform], rules};
   const bytes = new TextEncoder().encode(JSON.stringify(canonical(scope)));

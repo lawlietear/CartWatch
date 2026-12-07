@@ -168,6 +168,10 @@ async function approvalState(cfg) {
   }
   return result;
 }
+async function confirmPlatformLogin(platform) {
+  const ready = await read(STORAGE.readyPlatforms);
+  if (ready && !ready.includes(platform)) await write(STORAGE.readyPlatforms, [...ready, platform]);
+}
 async function revoke(platform, manualReview = false) {
   const approvals = await read(STORAGE.approvals) || {};
   const previews = await read(STORAGE.previews) || {};
@@ -214,15 +218,23 @@ async function completeCheck(active, result) {
     const approvals = await read(STORAGE.approvals) || {};
     approvals[active.job.platform] = {key: active.acceptanceKey, mode: "default", approvedAt: preview.capturedAt};
     await write(STORAGE.approvals, approvals);
+    await confirmPlatformLogin(active.job.platform);
   }
   await forgetCheck(active.job.id);
   return defaultConfirmed;
+}
+
+function requireVerificationHandled(platform, safety) {
+  if (platform === "jd" && safety?.manual_hold && safety.reason?.includes("人工验证")) {
+    throw new Error("京东仍在等待人工验证，请处理验证后在工作台恢复京东。");
+  }
 }
 
 async function queueCheck(cfg, platform, gate, smart = false) {
   const checks = await pendingChecks();
   const health = await api(cfg, "/api/v1/state");
   if (health.extension_protocol !== 3) throw new Error("请更新本机服务，再运行采集检查");
+  if (smart) requireVerificationHandled(platform, health.safety?.[platform]);
   const queued = await api(cfg, "/api/v1/scan", {method: "POST", body: {platform, mode: "check"}});
   if (queued.job?.reason !== "check") throw new Error("本地服务未创建采集检查任务，请确认已升级");
   await saveChecks([...checks.filter(check => check.platform !== platform),
@@ -294,6 +306,7 @@ async function postResult(active, cfg) {
 
 async function upload(active, cfg) {
   if (!await configurationMatches(active, cfg)) return;
+  const safetyStatus = active.stopReason || active.snapshot.status;
   if (["ok", "partial"].includes(active.snapshot.status)) {
     const gate = (await approvalState(cfg))[active.job.platform];
     if (active.acceptanceKey !== gate.key || (active.job.reason !== "check" && !gate.approved)) {
@@ -301,14 +314,13 @@ async function upload(active, cfg) {
       await write(STORAGE.active, active);
     }
   }
-  await recordEvidence(active, cfg);
   // Persist the safety signal even after the price-result lease expires. An
   // offline local service must not make a captcha/429 disappear on restart.
-  if (RISK.has(active.snapshot.status) && !active.safetyRecorded &&
-      (active.job.reason !== "check" || active.snapshot.status !== "adapter_unmatched")) {
+  if (RISK.has(safetyStatus) && !active.safetyRecorded &&
+      (active.job.reason !== "check" || safetyStatus !== "adapter_unmatched")) {
     try {
       await api(cfg, `/api/v1/safety/${active.job.platform}/signal`, {method: "POST", body: {
-        job_id: active.job.id, event_id: active.runId, status: active.snapshot.status,
+        job_id: active.job.id, event_id: active.runId, status: safetyStatus,
         retry_after_seconds: active.retryAfterSeconds || 0}});
       active.safetyRecorded = true;
       await write(STORAGE.active, active);
@@ -318,37 +330,44 @@ async function upload(active, cfg) {
       return;
     }
   }
+  await recordEvidence(active, cfg);
   try {
     const result = await postResult(active, cfg);
-    const cancelled = active.snapshot.local_cancellation === "acceptance_changed";
-    const requiresReview = active.defaultRules && !cancelled && !result.accepted &&
+    const cancellation = active.snapshot.local_cancellation;
+    const tabClosed = cancellation === "tab_closed";
+    const requiresReview = active.defaultRules && !cancellation && !result.accepted &&
       (active.unrecognizedRows || result.rejected > 0 || (result.status ?? active.snapshot.status) === "partial");
     const isCheck = active.job.reason === "check";
     let defaultConfirmed = false;
     if (isCheck) {
-      if (cancelled) {
+      if (tabClosed) {
+        await failedCheck({...active.job, key: active.acceptanceKey}, active.snapshot.errors[0]);
+      } else if (cancellation) {
         await forgetCheck(active.job.id);
       } else {
         defaultConfirmed = await completeCheck(active, result);
       }
     }
-    await last({status: cancelled ? "acceptance_required" : isCheck && result.checked > 0 ? "check_complete" : result.status ?? active.snapshot.status,
+    await last({status: tabClosed ? "tab_closed" : cancellation ? "acceptance_required"
+      : isCheck && result.checked > 0 ? "check_complete" : result.status ?? active.snapshot.status,
       platform: active.job.platform, coverage: result.coverage ?? active.snapshot.coverage,
       count: active.job.reason === "check" ? active.snapshot.items.length : result.accepted ?? active.snapshot.items.length,
       errors: result.errors ?? active.snapshot.errors, result, check: isCheck,
-      message: cancelled ? active.snapshot.errors[0]
+      ...(active.stopReason ? {stopReason: active.stopReason} : {}),
+      message: cancellation ? active.snapshot.errors[0]
         : isCheck ? result.checked > 0 ? defaultConfirmed ? "页面读取正常。检查样本未写入价格历史。"
           : "已读取检查样本。请核对商品、规格和单价。"
           : (result.errors ?? active.snapshot.errors)[0] || "采集检查未获得可核验的商品样本"
-        : requiresReview ? "未读到可核验的商品。请检查购物车页面，再点同一个扫描按钮重试。" : "本轮采集结果已提交"});
-    if (!isCheck && !requiresReview && !PRESERVE_TAB.has(active.snapshot.status)) await closeOwned(active);
+        : active.stopReason ? "京东要求人工验证，平台已暂停。请处理验证后在工作台恢复京东。" :
+        requiresReview ? "未读到可核验的商品。请检查购物车页面，再点同一个扫描按钮重试。" : "本轮采集结果已提交"});
+    if (!isCheck && !requiresReview && !PRESERVE_TAB.has(safetyStatus)) await closeOwned(active);
     await clearActive(active, requiresReview);
   } catch (e) {
     // The persisted snapshot is an outbox. Retry the exact run_id after worker suspension/network failure.
     if ([400, 404, 409, 410, 422].includes(e.httpStatus) || !leaseValid(active.job)) {
       await last({status: "failed", platform: active.job.platform, message: "结果未被接受；本轮已结束，下轮会重新采集", error: safeError(e)});
       if (active.job.reason === "check") await failedCheck({...active.job, key: active.acceptanceKey}, "采集检查结果未被接受：" + safeError(e));
-      if (active.job.reason !== "check" && !PRESERVE_TAB.has(active.snapshot.status)) await closeOwned(active);
+      if (active.job.reason !== "check" && !PRESERVE_TAB.has(safetyStatus)) await closeOwned(active);
       await clearActive(active);
     } else {
       await last({status: "retry_pending", platform: active.job.platform, message: "提交暂未成功，保留本轮结果等待重试", error: safeError(e)});
@@ -382,8 +401,14 @@ async function failActive(active, cfg, status, message) {
       await (active.finalizeAt ? withinTabTime(stop, TAB_FINISH_TIMEOUT_MS) : stop);
     } catch { /* Not injected yet. */ }
   }
+  if (active.job.platform === "jd" && status === "verification_required" && active.job.reason !== "check") {
+    return saveResult(active, cfg, makeFailure(active, cfg, status, message));
+  }
   if (RISK.has(status)) await revoke(active.job.platform);
-  active.snapshot = status === "acceptance_changed" ? acceptanceCancellation(active, cfg) : makeFailure(active, cfg, status, message);
+  const tabClosed = status === "tab_closed";
+  active.snapshot = status === "acceptance_changed" ? acceptanceCancellation(active, cfg)
+    : makeFailure(active, cfg, tabClosed ? "failed" : status, message);
+  if (tabClosed && active.tabCloseCancellation) active.snapshot.local_cancellation = "tab_closed";
   active.phase = "upload";
   await write(STORAGE.active, active);
   await upload(active, cfg);
@@ -400,6 +425,7 @@ async function withinTabTime(operation, timeoutMs) {
 
 async function finishScheduledScan(active, cfg) {
   const tab = active.tabId ? await chrome.tabs.get(active.tabId).catch(() => null) : null;
+  if (!tab && active.tabId && active.tabCloseCancellation) return cancelClosedTab(active, cfg);
   if (tab?.url && !isCartUrl(tab.url, active.job.platform)) {
     const status = navigationStatus(tab.url, active.job.platform);
     return saveResult(active, cfg, makeFailure(active, cfg, status, "收尾时采集标签已离开购物车"));
@@ -407,7 +433,7 @@ async function finishScheduledScan(active, cfg) {
   const reply = tab && await withinTabTime(chrome.tabs.sendMessage(active.tabId, {
     type: "CW_FINALIZE", runId: active.runId,
   }), TAB_FINISH_TIMEOUT_MS).catch(() => null);
-  if (validPayload(reply?.payload)) return saveResult(active, cfg, reply.payload, undefined, tab.url);
+  if (validPayload(reply?.payload)) return savePageResult(active, cfg, reply.payload, reply.pageEpoch, tab.url);
   const progress = (await chrome.storage.session.get(PROGRESS_KEY))[PROGRESS_KEY];
   if (progress?.runId === active.runId && (progress.payload.items.length || progress.payload.unrecognized_rows === true)) {
     const note = progress.payload.items.length ? "购物车标签未及时响应，使用本轮最后一次双帧核验结果"
@@ -417,18 +443,23 @@ async function finishScheduledScan(active, cfg) {
     ].slice(0, 100)};
     return saveResult(active, cfg, payload, progress.capturedAt, progress.sourceUrl);
   }
-  return saveResult(active, cfg, makeFailure(active, cfg, "failed", "定时采集提前结束，本轮未取得已核验的价格"));
+  return saveResult(active, cfg, makeFailure(active, cfg, "failed", "采集提前结束，本轮未取得已核验的价格"));
+}
+
+function cancelClosedTab(active, cfg) {
+  return failActive(active, cfg, "tab_closed", active.tabCloseCancellation
+    ? "采集标签已关闭，本轮取消。可再次点击扫描。"
+    : "采集标签已关闭");
 }
 
 async function resume(active, cfg) {
   if (!await configurationMatches(active, cfg)) return;
+  if (active.snapshot) { await upload(active, cfg); return; }
   // Old/changed rules cannot submit a queued success or start another navigation.
   const gate = (await approvalState(cfg))[active.job.platform];
-  if ((!active.snapshot || ["ok", "partial"].includes(active.snapshot.status))
-      && (active.acceptanceKey !== gate.key || (active.job.reason !== "check" && !gate.approved))) {
+  if (active.acceptanceKey !== gate.key || (active.job.reason !== "check" && !gate.approved)) {
     await failActive(active, cfg, "acceptance_changed"); return;
   }
-  if (active.snapshot) { await upload(active, cfg); return; }
   if (!leaseValid(active.job)) {
     await last({status: "failed", platform: active.job.platform, message: "本轮任务租约已过期；不会重放旧任务"});
     if (active.job.reason === "check") await failedCheck({...active.job, key: active.acceptanceKey}, "采集检查已超时，请重新试读");
@@ -458,7 +489,7 @@ async function resume(active, cfg) {
   }
   let tab;
   try { tab = await chrome.tabs.get(active.tabId); }
-  catch { await failActive(active, cfg, "failed", "采集标签已关闭"); return; }
+  catch { await cancelClosedTab(active, cfg); return; }
   if (tab.status === "loading" || !tab.url || tab.url === "about:blank") return;
   if (!isCartUrl(tab.url, active.job.platform)) {
     const status = navigationStatus(tab.url, active.job.platform);
@@ -513,14 +544,17 @@ async function tick() {
   }
   const [check] = await pendingChecks();
   const platforms = Object.keys(gates).filter(p => gates[p].approved && gates[p].ready);
+  const platformSetup = Object.fromEntries(Object.entries(gates).filter(([p]) => !platforms.includes(p))
+    .map(([p, gate]) => [p, gate.approved ? "login" : gate.preview?.canApprove ? "review" : "check"]));
   const reply = await api(cfg, "/api/v1/jobs/claim", {method: "POST", body: {worker_id: await workerId(), protocol: 3,
-    platforms, ruleset_digest: RULESET_DIGEST, ...(check ? {check_job_id: check.id} : {})}});
+    platforms, platform_setup: platformSetup, extension_id: chrome.runtime.id,
+    ruleset_digest: RULESET_DIGEST, ...(check ? {check_job_id: check.id} : {})}});
   if (reply.protocol !== 3) throw new Error("请先将本地服务更新到0.3.0；旧服务不支持隔离检查");
   if (!reply.job) {
     if (check) await last({status: "check_pending", platform: check.platform, message: "检查已受理，等待当前浏览器任务结束"});
     else if (!platforms.length && !(await read(STORAGE.last))?.platform) {
       if (Object.values(gates).some(gate => gate.approved && !gate.ready)) {
-        await last({status: "awaiting_login_confirmation", message: "登录后点击对应平台的扫描按钮，即可按已有计划采集。"});
+        await last({status: "awaiting_login_confirmation", message: "确认购物车能打开后，在插件设置中确认登录，即可按已有计划采集。"});
       } else await last({status: "acceptance_required", message: "打开插件设置，按提示核对采集检查样本。"});
     }
     return;
@@ -530,13 +564,14 @@ async function tick() {
   if (job.reason === "check" ? job.id !== check?.id : !platforms.includes(job.platform)) throw new Error("任务未通过采集验收门槛");
   if (job.reason === "check") await revoke(job.platform);
   const leaseEnd = Date.parse(job.lease_until);
-  const scheduled = job.reason === "scheduled";
+  const checkpointScan = job.reason === "scheduled" || (job.platform === "jd" && job.reason === "manual");
   active = {job, acceptanceKey: gates[job.platform].key, rulesVersion: RULESET_VERSION, runId: crypto.randomUUID(), sessionId: await sessionId(), configurationKey: await configurationKey(cfg), startedAt: Date.now(),
     defaultRules: job.reason !== "check" && gates[job.platform].mode === "default",
     jobDiagnostics: reply.job_diagnostics === true && job.reason !== "check",
-    collectDeadline: scheduled ? leaseEnd - 20000 :
+    tabCloseCancellation: reply.tab_close_cancellation === true,
+    collectDeadline: checkpointScan ? leaseEnd - 20000 :
       Math.min(Date.now() + (job.reason !== "check" ? 165000 : 110000), leaseEnd - 12000),
-    ...(scheduled ? {finalizeAt: leaseEnd - 15000} : {}), phase: "opening", tabId: null};
+    ...(checkpointScan ? {finalizeAt: leaseEnd - 15000} : {}), phase: "opening", tabId: null};
   await write(STORAGE.active, active);
   await last({status: "collecting", platform: job.platform, message: "正在读取自己的购物车页面"});
   await resume(active, cfg);
@@ -571,7 +606,7 @@ async function handleProgress(message, sender) {
     return {ok: false};
   }
   const source = new URL(sender.url);
-  await chrome.storage.session.set({[PROGRESS_KEY]: {runId: active.runId, payload, sourceUrl: source.origin + source.pathname, capturedAt: new Date().toISOString()}});
+  await chrome.storage.session.set({[PROGRESS_KEY]: {runId: active.runId, pageEpoch: message.pageEpoch, payload, sourceUrl: source.origin + source.pathname, capturedAt: new Date().toISOString()}});
   return {ok: true};
 }
 
@@ -590,11 +625,39 @@ async function handleResult(message, sender) {
   if (active.snapshot) { await upload(active, await config()); return {ok: true}; }
   const cfg = await config();
   if (!await configurationMatches(active, cfg)) return {ok: false, error: "采集配置发生变化，本轮结果未提交"};
-  return saveResult(active, cfg, message.payload, undefined, active.job.platform === "jd" ? sender.url : undefined);
+  return savePageResult(active, cfg, message.payload, message.pageEpoch, active.job.platform === "jd" ? sender.url : undefined);
+}
+
+async function savePageResult(active, cfg, payload, pageEpoch, sourceUrl) {
+  const missingRows = payload?.noRowsObserved === true && ["adapter_unmatched", "failed"].includes(payload.status);
+  const coupon = payload?.interruption === "coupon_dialog" && payload.status === "failed";
+  if (active.finalizeAt && active.job.platform === "jd" && Number.isFinite(pageEpoch)
+      && (missingRows || coupon) && validPayload(payload) && !payload.items.length && !payload.unrecognized_rows) {
+    const saved = (await chrome.storage.session.get(PROGRESS_KEY))[PROGRESS_KEY];
+    if (saved?.runId === active.runId && Number.isFinite(saved.pageEpoch) && saved.pageEpoch < pageEpoch && saved.payload.items.length) {
+      const reason = coupon ? "购物车重新加载后出现优惠券弹窗" : "购物车重新加载后未读到商品行";
+      return saveResult(active, cfg, {...saved.payload, errors: [reason + "，保留刷新前双帧核验的部分价格", ...saved.payload.errors].slice(0, 100)},
+        saved.capturedAt, saved.sourceUrl);
+    }
+  }
+  return saveResult(active, cfg, payload, undefined, sourceUrl);
 }
 
 async function saveResult(active, cfg, payload, capturedAt, sourceUrl) {
   if (!validPayload(payload)) throw new Error("采集结果格式不正确");
+  if (active.job.platform === "jd" && active.job.reason !== "check" && payload.status === "verification_required") {
+    // Keep the site hold independent of the price snapshot sent after its acknowledgement.
+    active.stopReason = "verification_required";
+    const saved = (await chrome.storage.session.get(PROGRESS_KEY))[PROGRESS_KEY];
+    if (saved?.runId === active.runId && saved.payload.status === "partial" && saved.payload.items.length) {
+      payload = {...saved.payload, coverage: "partial",
+        errors: ["京东要求人工验证，采集已暂停，仅保存验证前双帧核验的价格", ...saved.payload.errors].slice(0,100)};
+      capturedAt = saved.capturedAt;
+      sourceUrl = saved.sourceUrl;
+    } else {
+      payload = {status: active.stopReason, coverage: "unknown", expected_count: null, items: [], errors: payload.errors};
+    }
+  }
   // Whitelist fields. No cookies, raw HTML, or arbitrary content-script fields cross the local API.
   const fields = ["product_id", "sku_id", "spec_text", "title", "shop", "url", "quantity", "price_fen", "price_kind", "price_text", "promotion_text", "region_key", "confidence"];
   const items = payload.items.map(row => ({
@@ -670,7 +733,7 @@ async function saveResult(active, cfg, payload, capturedAt, sourceUrl) {
     // multibyte (Chinese) payload exceeded the server's byte-based limit.
     active.snapshot = makeFailure(active, cfg, "failed", "本轮结果超过2 MiB，未写入价格；请减少单轮采集范围或缩小字段选择器");
   }
-  if (RISK.has(payload.status)) await revoke(active.job.platform);
+  if (RISK.has(payload.status) && !active.stopReason) await revoke(active.job.platform);
   active.phase = "upload";
   await write(STORAGE.active, active);
   await upload(active, cfg);
@@ -708,18 +771,25 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return {ok: true, schema: 1, records};
     }
     if (message.type === "CW_EVIDENCE_CLEAR") { await chrome.storage.local.remove(STORAGE.evidence); return {ok: true}; }
-    if (["CW_APPROVE", "CW_REVOKE", "CW_CHECK", "CW_RESUME_REVIEWED"].includes(message.type)) {
+    if (["CW_APPROVE", "CW_REVOKE", "CW_CHECK", "CW_RESUME_REVIEWED", "CW_CONFIRM_LOGIN"].includes(message.type)) {
       if (!Object.hasOwn(CART_URLS, message.platform)) throw new Error("平台无效");
       if (message.type !== "CW_CHECK" && await read(STORAGE.active)) throw new Error("请等待当前采集或结果提交结束");
       const cfg = await config();
       if (!cfg.token) throw new Error("请先保存配对设置");
       const state = (await approvalState(cfg))[message.platform];
       if (message.type === "CW_REVOKE") { await revoke(message.platform, true); return {ok: true}; }
+      if (message.type === "CW_CONFIRM_LOGIN") {
+        if (!state.approved) throw new Error("请先完成采集规则验收");
+        await confirmPlatformLogin(message.platform);
+        return {ok: true};
+      }
       if (message.type === "CW_APPROVE") {
         if (message.confirmed !== true || !state.preview?.canApprove || state.preview.runId !== message.runId) throw new Error("检查结果无效、已过期或已变化，请重新检查并核对");
         const approvals = await read(STORAGE.approvals) || {};
         approvals[message.platform] = {key: state.key, approvedAt: new Date().toISOString(), runId: message.runId};
-        await write(STORAGE.approvals, approvals); return {ok: true};
+        await write(STORAGE.approvals, approvals);
+        await confirmPlatformLogin(message.platform);
+        return {ok: true};
       }
       if (message.type === "CW_RESUME_REVIEWED") {
         if (!state.approved || !state.preview?.needsResume || !state.preview.canApprove ||
@@ -771,13 +841,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       try {
         await api(cfg, "/api/v1/scan", {method: "POST", body: {platform: message.platform}});
       } catch (e) {
-        if (smart && e.httpStatus === 429 && e.safety?.manual_hold) return queueCheck(cfg, message.platform, gate, true);
+        if (smart && e.httpStatus === 429 && e.safety?.manual_hold) {
+          requireVerificationHandled(message.platform, e.safety);
+          return queueCheck(cfg, message.platform, gate, true);
+        }
         throw e;
       }
-      if (!gate.ready) {
-        const readyPlatforms = await read(STORAGE.readyPlatforms);
-        await write(STORAGE.readyPlatforms, [...readyPlatforms, message.platform]);
-      }
+      if (!gate.ready) await confirmPlatformLogin(message.platform);
       await tick(); return {ok: true, mode: "scan"};
     }
     if (message.type === "CW_CONFIG_CHANGED") { await ensureAlarm(); await tick(); return {ok: true}; }
@@ -812,6 +882,15 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === "complete") serial(async () => {
     const active = await read(STORAGE.active);
     if (active?.tabId === tabId) await resume(active, await config());
+  }).catch(e => last({status: "failed", message: safeError(e)}));
+});
+chrome.tabs.onRemoved?.addListener(tabId => {
+  serial(async () => {
+    const active = await read(STORAGE.active);
+    if (!active?.tabCloseCancellation || active.tabId !== tabId || active.snapshot
+        || active.sessionId !== await sessionId() || !leaseValid(active.job)) return;
+    const cfg = await config();
+    if (await configurationMatches(active, cfg)) await cancelClosedTab(active, cfg);
   }).catch(e => last({status: "failed", message: safeError(e)}));
 });
 initialize();

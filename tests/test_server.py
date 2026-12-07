@@ -1,6 +1,6 @@
 """HTTP integration and scheduling checks for user-visible failure modes."""
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import http.client
 import json
 from pathlib import Path
@@ -142,12 +142,31 @@ class HttpIntegration(unittest.TestCase):
         self.assertEqual(after["scans_last_24h"], before["scans_last_24h"])
         self.assertEqual(after["next_allowed_at"], before["next_allowed_at"])
         self.assertFalse(after["can_scan"], "resume cannot clear JD retry-after or the daily budget")
-        self.assertEqual(self.scheduler.state["next_scans"], {"taobao": 456.0})
+        self.assertEqual(self.scheduler.state["next_scans"], {"jd": 123.0, "taobao": 456.0})
         persisted = json.loads(self.scheduler.state_path.read_text(encoding="utf-8"))
-        self.assertEqual(persisted["next_scans"], {"taobao": 456.0})
+        self.assertEqual(persisted["next_scans"], {"jd": 123.0, "taobao": 456.0})
         status, response, _ = self.request("/api/v1/scan", "POST", {"platform": "jd"})
         self.assertEqual(status, 429)
         self.assertEqual(response["code"], "collection_deferred")
+
+    def test_verified_jd_resumes_at_the_existing_hourly_slot(self):
+        self.cfg.update({"scan_enabled": True, "scan_interval_minutes": 60, "platforms": {"jd": True, "taobao": False}})
+        job_id, _ = self.roundtrip(snapshot())
+        self.request("/api/v1/safety/jd/signal", "POST",
+                     {"job_id": job_id, "event_id": "jd-verified", "status": "verification_required"})
+        next_scan = datetime.now(timezone.utc) + timedelta(hours=1)
+        self.scheduler.state["next_scans"] = {"jd": next_scan.timestamp()}
+        worker = {"worker_id": "test-extension", "protocol": 3, "platforms": ["jd"]}
+        self.assertIsNone(self.request("/api/v1/jobs/claim", "POST", worker)[1]["job"])
+        self.assertEqual(self.request("/api/v1/safety/jd/resume", "POST", {})[0], 200)
+        with patch("cartwatch.store._utcnow", return_value=next_scan - timedelta(seconds=1)):
+            self.scheduler.tick(next_scan - timedelta(seconds=1))
+            self.assertIsNone(self.request("/api/v1/jobs/claim", "POST", worker)[1]["job"])
+        with patch("cartwatch.store._utcnow", return_value=next_scan):
+            self.scheduler.tick(next_scan)
+            job = self.request("/api/v1/jobs/claim", "POST", worker)[1]["job"]
+            self.assertEqual((job["platform"], job["reason"]), ("jd", "scheduled"))
+        self.assertEqual(self.scheduler.state["next_scans"]["jd"], next_scan.timestamp() + 3600)
 
     def test_no_cart_data_without_pairing(self):
         self.assertEqual(self.request("/health", auth=False)[0], 200)

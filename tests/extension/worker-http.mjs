@@ -40,7 +40,7 @@ try{
  globalThis.fetch=async(input,options={})=>{requestLog.push({url:String(input),body:options.body?JSON.parse(options.body):null});return nativeFetch(input,options);};
  globalThis.chrome={storage:{local,session:storage({})},runtime:{id:'http-fixture',getURL:p=>'chrome-extension://http-fixture/'+p,onMessage:event(),onInstalled:event(),onStartup:event()},
   alarms:{onAlarm:event(),async get(name){return structuredClone(alarms.get(name)||null);},async create(name,info){alarms.set(name,{name,...info});},async clear(name){return alarms.delete(name);}},
-  webRequest:{onHeadersReceived:event()},tabs:{onUpdated:event(),async create(args){const tab={...args,url:args.url.replace('cart.jd.com','cart.jd.hk'),id:next++,status:'complete'};tabs.set(tab.id,tab);return structuredClone(tab);},async get(id){assert(tabs.has(id));return structuredClone(tabs.get(id));},async remove(id){tabs.delete(id);},
+  webRequest:{onHeadersReceived:event()},tabs:{onUpdated:event(),onRemoved:event(),async create(args){const tab={...args,url:args.url.replace('cart.jd.com','cart.jd.hk'),id:next++,status:'complete'};tabs.set(tab.id,tab);return structuredClone(tab);},async get(id){assert(tabs.has(id));return structuredClone(tabs.get(id));},async remove(id){tabs.delete(id);},
    async sendMessage(id,message){sent.push({id,message});return message.type==='CW_FINALIZE'?{}:{accepted:true};}},scripting:{async executeScript(){}}};
  const sender={id:chrome.runtime.id,url:chrome.runtime.getURL('options.html')};
  function message(value,from=sender){return new Promise(resolve=>{const listener=chrome.runtime.onMessage.listeners.at(-1);const async=listener(value,from,resolve);if(!async)setTimeout(()=>resolve(undefined),0);});}
@@ -145,6 +145,16 @@ try{
  const taobaoItem=(await api('items')).items.find(item=>item.platform==='taobao');assert(taobaoItem);
  assert.equal((await api('items/'+taobaoItem.id+'/history')).observations.length,1);
  console.log('PASS: built-in Taobao schedule still uses the existing foreground checkpoint and partial-result path');
+
+ assert.equal((await message({type:'CW_SMART_SCAN',platform:'jd'})).mode,'scan');
+ const closed=local.data.cw_active_job;
+ tabs.delete(closed.tabId);
+ chrome.tabs.onRemoved.emit(closed.tabId);await settle();
+ const locallyCancelled=(await api('state')).jobs.find(job=>job.id===closed.job.id);
+ assert.equal(locallyCancelled.result.local_cancellation,'tab_closed');
+ assert.equal(locallyCancelled.result.accepted,0);
+ assert.equal((await api('safety')).jd.can_scan_manually,true);
+ console.log('PASS: closing an owned tab is a local cancellation and the next manual JD scan is accepted');
 
  assert.equal((await message({type:'CW_SCAN',platform:'jd'})).ok,true);
  await finish({status:'adapter_unmatched',coverage:'unknown',expected_count:null,items:[],errors:['未匹配京东商品行']});

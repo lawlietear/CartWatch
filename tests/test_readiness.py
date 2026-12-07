@@ -118,18 +118,143 @@ class ReadinessTests(unittest.TestCase):
         self.connected([])
         health=self.health()
         self.assertFalse(health['platforms']['jd']['accepted'])
-        self.assertIn('jd_acceptance',[x['key'] for x in health['issues']])
+        self.assertEqual(health['platforms']['jd']['label'],'等待插件启用')
+        self.assertNotIn('jd_acceptance',[x['key'] for x in health['issues']])
+        self.assertFalse(health['ready_for_observation'])
 
-    def test_stale_item_is_an_issue_at_hourly_frequency(self):
-        self.cfg.update({'scan_interval_minutes':60});self.seed(120);self.connected()
-        health=self.health()
-        self.assertIn('jd_stale',[x['key'] for x in health['issues']])
-        self.assertEqual(health['platforms']['jd']['stale_watched'],1)
+    def test_only_long_stale_focus_items_raise_an_alarm(self):
+        self.cfg.update({'scan_interval_minutes':60})
+        item=self.seed(120)
+        self.connected()
+        self.assertEqual(self.health()['platforms']['jd']['stale_watched'],1)
+        for fields in ({'priority':True},{'priority':False,'target_fen':12000}):
+            self.store.update_item(item['id'],fields)
+            self.assertEqual(self.health()['issues'],[])
+            health=self.health(self.now+timedelta(minutes=6))
+            self.assertEqual([i['key'] for i in health['issues']],['jd_focus_stale'])
+            self.assertIn('125 分钟',health['issues'][0]['detail'])
+        self.store.update_item(item['id'],{'target_fen':None})
+        self.assertEqual(self.health(self.now+timedelta(minutes=6))['issues'],[])
 
     def test_disabled_collection_does_not_emit_missed_sample_alarm(self):
-        self.cfg.update({'scan_interval_minutes':60,'scan_enabled':False});self.seed(120);self.connected()
-        self.assertNotIn('jd_stale',[x['key'] for x in self.health()['issues']])
+        self.cfg.update({'scan_interval_minutes':60,'scan_enabled':False})
+        item=self.seed(150)
+        self.store.update_item(item['id'],{'priority':True})
+        self.connected()
+        self.assertNotIn('jd_focus_stale',[x['key'] for x in self.health()['issues']])
         self.assertTrue(self.store.list_items(60)[0]['stale'])
+
+    def test_brief_heartbeat_gap_does_not_reopen_focus_alarm(self):
+        self.cfg.update({'scan_interval_minutes':60,'notifications':{'notify_macos':True}})
+        item=self.seed(150)
+        self.store.update_item(item['id'],{'priority':True})
+        self.connected()
+        runtime=Runtime(self.cfg)
+        offline=self.now+timedelta(minutes=10,seconds=1)
+        online=offline+timedelta(seconds=15)
+        with patch('cartwatch.runtime.notify_macos',return_value={'status':'requested'}) as notify:
+            runtime.reconcile(self.health()['issues'],self.now)
+            self.assertEqual([x['key'] for x in self.health(offline)['issues']],
+                             ['extension_offline','jd_focus_stale'])
+            runtime.reconcile(self.health(offline)['issues'],offline)
+            with patch('cartwatch.store._utcnow',return_value=online):
+                self.store.heartbeat('test',{'protocol':3,'approved_platforms':['jd','taobao']})
+            Runtime(self.cfg).reconcile(self.health(online)['issues'],online)
+            self.assertEqual(notify.call_count,1)
+
+    def test_notice_thresholds_follow_state_across_restart(self):
+        self.cfg.update({'notifications':{'notify_macos':True}})
+        start=self.now
+        offline={'key':'extension_offline','title':'插件离线','detail':'等待心跳'}
+        failed={'key':'jd_failed','title':'采集未完成','detail':'请核查'}
+        with patch('cartwatch.runtime.notify_macos',return_value={'status':'requested'}) as notify:
+            runtime=Runtime(self.cfg)
+            runtime.reconcile([offline,failed],start)
+            runtime.reconcile([offline,failed],start+timedelta(seconds=60))
+            runtime.reconcile([offline,failed],start+timedelta(seconds=119))
+            notify.assert_not_called()
+            runtime=Runtime(self.cfg)
+            runtime.reconcile([offline,failed],start+timedelta(minutes=2))
+            self.assertEqual(notify.call_count,1)
+            runtime.reconcile([offline,failed],start+timedelta(minutes=3))
+            runtime.reconcile([offline,failed],start+timedelta(minutes=4))
+            runtime.reconcile([offline,failed],start+timedelta(minutes=5))
+            self.assertEqual(notify.call_count,2)
+            runtime.reconcile([failed],start+timedelta(minutes=6))
+            runtime.reconcile([offline,failed],start+timedelta(minutes=6,seconds=15))
+            self.assertEqual(notify.call_count,2)
+            runtime.reconcile([failed],start+timedelta(minutes=7))
+            runtime.reconcile([failed],start+timedelta(minutes=8))
+            runtime.reconcile([failed],start+timedelta(minutes=9))
+            self.assertEqual(notify.call_count,3)
+            self.assertIn('已解除',notify.call_args.args[1])
+
+    def test_missed_notice_checks_restart_grace_without_losing_history(self):
+        self.cfg.update({'notifications':{'notify_macos':True}})
+        offline={'key':'extension_offline','title':'插件离线','detail':'等待心跳'}
+        with patch('cartwatch.runtime.notify_macos',return_value={'status':'requested'}) as notify:
+            runtime=Runtime(self.cfg)
+            earlier={'key':'backup_failed','title':'备份失败','detail':'需检查'}
+            runtime.reconcile([earlier,offline],self.now)
+            self.assertEqual(notify.call_count,1)
+            later=self.now+timedelta(hours=1)
+            runtime=Runtime(self.cfg)
+            runtime.reconcile([earlier,offline],later)
+            self.assertEqual(notify.call_count,1)
+            runtime.reconcile([earlier,offline],later+timedelta(minutes=1))
+            runtime.reconcile([earlier,offline],later+timedelta(minutes=2))
+            self.assertEqual(notify.call_count,2)
+            self.assertEqual([e['key'] for e in runtime.public()['events']],['extension_offline','backup_failed'])
+
+    def test_task_expiring_unclaimed_during_disconnect_stays_in_history_after_reconnect(self):
+        self.connected()
+        with patch('cartwatch.store._utcnow',return_value=self.now):
+            self.store.enqueue_job('jd',reason='scheduled')
+        later=self.now+timedelta(minutes=16)
+        with patch('cartwatch.store._utcnow',return_value=later):
+            self.assertEqual([i['key'] for i in self.health(later)['issues']],['extension_offline'])
+            self.store.heartbeat('test',{'protocol':3,'approved_platforms':['jd','taobao']})
+            self.assertEqual(self.health(later)['issues'],[])
+            self.assertEqual(self.store.problem_log()[0]['outcome'],'unclaimed')
+
+    def test_task_expiring_after_claim_still_raises_failure_alarm(self):
+        self.connected()
+        with patch('cartwatch.store._utcnow',return_value=self.now):
+            task=self.store.enqueue_job('jd',reason='scheduled')
+            self.assertEqual(self.store.claim_job('test',['jd'])['id'],task['id'])
+        later=self.now+timedelta(minutes=4)
+        with patch('cartwatch.store._utcnow',return_value=later):
+            self.assertEqual([i['key'] for i in self.health(later)['issues']],['jd_failed'])
+
+    def test_upgrading_discards_legacy_page_alerts_without_notification(self):
+        previous={'active':{key:{'key':key,'title':key,'detail':'旧状态'}
+                            for key in ('jd_acceptance','taobao_stale')},'events':[]}
+        atomic_json(self.cfg.data_dir/'runtime-state.json',previous)
+        with patch('cartwatch.runtime.notify_macos') as notify:
+            Runtime(self.cfg).reconcile([])
+            notify.assert_not_called()
+        self.assertEqual(Runtime(self.cfg).public()['active'],{})
+        self.assertEqual(Runtime(self.cfg).public()['events'],[])
+
+    def test_only_a_real_scan_outcome_updates_failure_alarm(self):
+        self.connected()
+        with patch('cartwatch.store._utcnow',return_value=self.now):
+            check=self.store.enqueue_job('jd','check')
+            self.assertEqual(self.store.claim_job('test',check_job_id=check['id'])['id'],check['id'])
+            payload=snapshot()
+            payload.update(captured_at=self.now.isoformat(),status='failed',items=[])
+            self.store.finish_job(check['id'],payload)
+        self.assertEqual(self.health()['issues'],[])
+        with patch('cartwatch.store._utcnow',return_value=self.now):
+            payload['run_id']=str(uuid.uuid4())
+            self.store.ingest(payload)
+            self.store.enqueue_job('jd')
+        self.assertEqual([i['key'] for i in self.health()['issues']],['jd_failed'])
+        with patch('cartwatch.store._utcnow',return_value=self.now+timedelta(seconds=1)):
+            payload=snapshot()
+            payload['captured_at']=(self.now+timedelta(seconds=1)).isoformat()
+            self.store.ingest(payload)
+        self.assertEqual(self.health(self.now+timedelta(seconds=1))['issues'],[])
 
     def test_safety_hold_overrides_recent_scan(self):
         self.seed();self.connected()
@@ -202,7 +327,14 @@ class ReadinessTests(unittest.TestCase):
         restore_backup(self.cfg.data_dir/'backups'/b['name'],target)
         restored=Store(target/'cartwatch.sqlite3')
         self.assertTrue(restored.safety_status()['jd']['manual_hold'])
-        self.assertEqual(next(j for j in restored.list_jobs() if j['id']==pending['id'])['status'],'expired')
+        expired=next(j for j in restored.list_jobs() if j['id']==pending['id'])
+        self.assertEqual(expired['status'],'expired')
+        self.assertIsNone(expired['finished_at'])
+        cfg=Config(target)
+        cfg.update({'scan_enabled':True})
+        restored.heartbeat('restored',{'protocol':3,'approved_platforms':['taobao']})
+        health=Scheduler(restored,cfg).health()
+        self.assertNotIn('taobao_failed',[x['key'] for x in health['issues']])
 
     def test_restore_refuses_existing_directory(self):
         b=Maintenance(self.store,self.cfg).run()

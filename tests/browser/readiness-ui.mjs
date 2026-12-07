@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='cw-ui-040-') as directory:
   for plat in ['jd','taobao']:
    rows=[]
    for i,(p,title,spec,old,new) in enumerate(products):
-    if p!=plat or (i==7 and hour>22):continue
+    if p!=plat or (i==7 and hour>21):continue
     price=old if hour<8 else round(old-(old-new)*min(1,(hour-8)/12))
     ident=str(100001+i)
     rows.append({'product_id':ident,'sku_id':ident,'title':'演示 · '+title,'spec_text':spec,'shop':'合成测试店铺','url':('https://item.jd.com/'+ident+'.html') if p=='jd' else ('https://item.taobao.com/item.htm?id='+ident),'quantity':1,'price_fen':price,'price_text':'¥'+str(price/100),'price_kind':'cart_display','promotion_text':'','region_key':'demo-region','confidence':'high'})
@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='cw-ui-040-') as directory:
  items=store.list_items(60)
  for i in items:
   if i['product_id'] in ['100001','100005']:store.update_item(i['id'],{'target_fen':i['price_fen']+1000})
- store.heartbeat('demo',{'protocol':3,'approved_platforms':['jd','taobao']})
+ store.heartbeat('demo',{'protocol':3,'approved_platforms':['taobao']})
  scheduler=Scheduler(store,cfg);scheduler.maintenance.run();scheduler.runtime.reconcile(scheduler.health()['issues'])
  server=LocalServer(cfg,store,scheduler,port=0)
  def stop(*args):raise KeyboardInterrupt
@@ -101,9 +101,8 @@ try{
  await page.locator('[data-view=review]').click();
  assert.equal(await page.locator('[data-view=review]').getAttribute('aria-pressed'),'true');
  await page.locator('#buying-desk').waitFor({state:'visible'});
- await page.locator('[data-view=changes]').click();
- assert.equal(await page.locator('[data-view=changes]').getAttribute('aria-pressed'),'true');
  await page.locator('[data-view=all]').click();
+ assert.equal(await page.locator('[data-view=all]').getAttribute('aria-pressed'),'true');
  assert.equal(await page.locator('.sidebar').count(),0);assert.equal(await page.locator('#overview-chart, #overview-item, #history-dialog').count(),0);
  assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase()),'#5147cc');
  const nav=await page.locator('header.app-nav').boundingBox();assert.equal(Math.round(nav.x),0);assert.equal(Math.round(nav.width),1440);
@@ -164,10 +163,30 @@ try{
  async function shot(name){if(screenshotDir){await page.locator('#toast').waitFor({state:'hidden'});await page.evaluate(()=>{const host=document.querySelector('.page-actions');if(host&&!document.getElementById('synthetic-preview-label')){const badge=document.createElement('span');badge.id='synthetic-preview-label';badge.textContent='合成数据';badge.setAttribute('aria-label','合成数据，本地浏览器验收');host.append(badge);}});await page.screenshot({path:path.join(screenshotDir,name+'.png'),fullPage:true});}}
  await shot('products-desktop');
  await page.locator('[data-tab=runs]').click();assert.equal(await page.locator('.health-card').count(),4);assert.equal(await page.locator('#health-checks').isVisible(),false);
- assert.equal(await page.locator('#platform-cards .platform-card').count(),2);assert.match(await page.locator('#active-issues').textContent(),/未及时更新/);
+ assert.equal(await page.locator('#platform-cards .platform-card').count(),2);
+ assert.match(await page.locator('.platform-card.jd').textContent(),/等待插件启用/);
+ const setupStates=[['login','需要确认登录','去确认登录'],['check','需要验收采集规则','去检查采集规则'],
+   ['review','需要核对采集样本','去核对采集样本']];
+ const extensionId='a'.repeat(32);
+ for(const [setup,label,action] of setupStates){
+  await api('jobs/claim','POST',{worker_id:'demo',protocol:3,platforms:['taobao'],platform_setup:{jd:setup},extension_id:extensionId});
+  await page.locator('#refresh').click();
+  const jd=page.locator('.platform-card.jd');
+  await jd.getByText(label,{exact:true}).waitFor();
+  assert.equal(await jd.getByRole('link',{name:action}).getAttribute('href'),'chrome-extension://'+extensionId+'/options.html#jd');
+ }
+ pass('京东状态卡说明缺登录确认、采集检查或样本核对，并链接到对应平台');
+ assert.match(await page.locator('.platform-card.taobao').textContent(),/1 条监控记录超过 95 分钟未取得新价格/);
+ assert.equal(await page.locator('#issue-count').isVisible(),false);
+ assert.equal(await page.locator('#active-issues').isVisible(),false);
+ const oldItem=(await api('items')).items.find(item=>item.product_id==='100008');
+ await api('items/'+oldItem.id,'PATCH',{priority:true});
+ await page.locator('#refresh').click();
+ await page.getByText('淘宝重点关注商品长期未更新',{exact:true}).waitFor();
+ assert.equal(await page.locator('#issue-count').textContent(),'1');
  assert.match(await page.locator('#problem-log').textContent(),/暂无采集问题/);assert.equal(await page.locator('#runs-next').isDisabled(),true);
  await page.locator('[data-run-view=incident-list]').click();assert.equal(await page.locator('#problem-log').isVisible(),false);
- assert.match(await page.locator('#incident-list').textContent(),/系统通知关闭/);pass('当前告警和两平台状态直接可见，系统检查与不同运行记录按需展开');
+ pass('待启用和普通旧价只在平台卡片显示，重点关注旧价计入告警，运行记录仍可查看');
  problemCount=19;await page.locator('[data-run-view=problem-log]').click();await page.locator('#refresh').click();
  await page.getByRole('button',{name:'采集问题 19'}).waitFor();assert.equal(await page.locator('#problem-log article').count(),8);
  await page.locator('#problem-log summary').first().press('Enter');

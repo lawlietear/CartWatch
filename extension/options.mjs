@@ -1,5 +1,5 @@
 import {replaySample} from "./replay-core.mjs";
-import {DEFAULT_CONFIG, STORAGE, validateConfig} from "./common.mjs";
+import {CART_URLS, DEFAULT_CONFIG, STORAGE, validateConfig} from "./common.mjs";
 const $ = id => document.getElementById(id);
 const status = (text, error = false) => { $("status").textContent = text; $("status").classList.toggle("error", error); };
 let cfg = validateConfig((await chrome.storage.local.get(STORAGE.config))[STORAGE.config] || DEFAULT_CONFIG);
@@ -37,6 +37,7 @@ async function send(message) {
 }
 function cell(row, value) { const td = document.createElement("td"); td.textContent = value == null ? "—" : String(value); row.append(td); }
 let approvalRenderKey = "", approvalRequest = 0;
+let requestedPlatform = location.hash.slice(1);
 const checkFeedback = new Map();
 function showCheckFeedback(platform, text, error = false) {
   const feedback = {text, error};
@@ -56,6 +57,7 @@ async function renderApprovals() {
   for (const platform of ["jd", "taobao"]) {
     const state = reply.platforms[platform], card = document.createElement("article");
     card.dataset.platform = platform;
+    card.id = platform;
     const pending = reply.pending?.some(check => check.platform === platform);
     const checking = reply.checking?.platform === platform ? reply.checking : null;
     const heading = document.createElement("h3");
@@ -67,8 +69,8 @@ async function renderApprovals() {
       ? "有商品被跳过。请核对表内稳定样本，正式扫描会重新尝试每一行。"
       : "请逐项核对后确认。";
     note.textContent = !connected ? "连接本机后可检查。"
-      : waitingLogin ? "登录并确认购物车可打开后，点击扫描。后续按工作台计划采集。" : state.approved
-      ? "可扫描一次，或等待已开启的定时采集。" : "点击扫描，先试读并显示可核对的样本。";
+      : waitingLogin ? "登录购物网站，确认购物车可以打开，再点击「确认已登录」。" : state.approved
+      ? "可扫描一次，或等待已开启的定时采集。" : "运行采集检查，再核对商品、规格和单价。";
     card.append(note);
     const buttons = document.createElement("div"); buttons.className = "actions";
     const more = document.createElement("details");
@@ -88,11 +90,12 @@ async function renderApprovals() {
           if (type === "CW_APPROVE") {
             $("approval-status").textContent = state.preview.needsResume
               ? "样本已确认。可以恢复此平台采集。"
-              : "样本已确认，可以开始正式扫描。";
+              : "样本已确认。已开启的定时采集会按原计划执行。";
           } else if (type === "CW_CHECK") showCheckFeedback(platform, "检查已受理，等待试读。");
           else $("approval-status").textContent = {
             CW_SMART_SCAN: result.mode === "check" ? "页面检查已安排。" : "扫描任务已加入。",
             CW_RESUME_REVIEWED: "平台已恢复。正式采集按原有冷却和计划执行。",
+            CW_CONFIRM_LOGIN: "已确认登录。已开启的定时采集会按原计划执行。",
             CW_REVOKE: "已停用此平台规则。",
           }[type];
           await renderApprovals();
@@ -117,18 +120,25 @@ async function renderApprovals() {
       }
       wrap.append(table); (state.approved ? more : card).append(wrap);
     }
-    act("扫描" + (platform === "jd" ? "京东" : "淘宝"), "CW_SMART_SCAN", connected);
+    if (connected && waitingLogin) {
+      const cartLink = document.createElement("a");
+      cartLink.textContent = "打开购物车";
+      cartLink.href = CART_URLS[platform]; cartLink.target = "_blank"; cartLink.rel = "noopener";
+      buttons.append(cartLink);
+      act("确认已登录", "CW_CONFIRM_LOGIN", connected);
+    } else act("扫描" + (platform === "jd" ? "京东" : "淘宝"), "CW_SMART_SCAN", connected);
     if (state.approved && state.preview?.needsResume && state.preview.canApprove) {
       act("恢复此平台采集", "CW_RESUME_REVIEWED", connected && !checking);
     }
-    act("运行采集检查", "CW_CHECK", connected && !pending && !checking, more);
+    const hasRulesOrSample = state.approved || state.preview?.canApprove;
+    act("运行采集检查", "CW_CHECK", connected && !pending && !checking, hasRulesOrSample ? more : buttons);
     if (state.approved) {
       act(state.mode === "default" ? "停用默认规则" : "撤销验收", "CW_REVOKE", connected, more);
     } else if (state.preview?.canApprove && !pending) {
       act("确认样本", "CW_APPROVE", connected && !checking);
     }
     card.append(buttons);
-    card.append(more);
+    if (hasRulesOrSample) card.append(more);
     const feedback = document.createElement("p");
     feedback.dataset.checkStatus = platform; feedback.setAttribute("role", "status");
     const phases = {opening: "正在打开购物车…", navigating: "等待购物车页面加载…", collecting: "正在读取商品样本…", upload: "正在保存检查结果…"};
@@ -142,6 +152,12 @@ async function renderApprovals() {
     feedback.classList.toggle("error", Boolean(!checking && !pending && (local?.error || preview && !preview.samples.length)));
     card.append(feedback);
     $("approval-platforms").append(card);
+  }
+  const requested = ["jd", "taobao"].includes(requestedPlatform) && $(requestedPlatform);
+  if (requested) {
+    requested.tabIndex = -1;
+    requested.focus();
+    requestedPlatform = "";
   }
 }
 let imported = null;

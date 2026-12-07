@@ -141,14 +141,22 @@ th,td {padding:10px 14px;border-bottom:1px solid var(--line);}
 .platform-label.jd {color:#922341;background:#fbeaf0;}
 .platform-label.taobao {color:#94410c;background:#fff0df;}
 .price {display:block;font:650 20px/1.25 var(--numbers);letter-spacing:-.033em;overflow-wrap:anywhere;}
+.current-quote-line {display:flex;align-items:baseline;flex-wrap:wrap;gap:0 7px;}
+.quote-status {color:var(--muted);font-size:11px;font-weight:600;}
+.current-quote.favorable :is(.price,.quote-status) {color:#194abd;}
+.current-quote.uncertain .price {color:var(--muted);}
+.range-low {display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 6px;width:fit-content;max-width:100%;margin-top:4px;padding:3px 6px 3px 7px;border-inline-start:2px solid #5892ef;border-radius:4px;background:#e5f1ff;color:#345579;font-size:11px;line-height:1.35;}
+.range-low-amount {color:#1646b2;font:750 13px/1.35 var(--numbers);overflow-wrap:anywhere;}
+.range-low-gap {padding:0 4px;border-radius:3px;background:#ffdfa0;color:#754500;font:650 11px/1.5 var(--numbers);overflow-wrap:anywhere;}
+.range-low-empty {background:#eff2f7;color:var(--muted);border-inline-start-color:#a3b0c4;}
 .net-change,.price-change {display:inline-flex;align-items:center;gap:4px;max-width:100%;font-family:var(--numbers);font-weight:700;line-height:1.35;}
 .net-change span,.price-change span {min-width:0;overflow-wrap:anywhere;}
 .net-change {font-size:16px;letter-spacing:-.025em;}
 .net-change .ui-icon,.price-change .ui-icon {width:1em;height:1em;}
 .price-change {font-size:16px;}
-.reference-price,.sample-warning,.gap-note,.target-hit {display:block;margin-top:3px;font-size:12px;}
+.reference-price,.sample-warning,.gap-note {display:block;margin-top:3px;font-size:12px;}
 .reference-price,.insufficient {color:var(--muted);}
-.target-hit,.record-low {color:var(--accent-deep);}
+.record-low {color:var(--accent-deep);}
 .record-low {font:600 11px var(--sans);}
 .record-toggle {display:flex;gap:8px;justify-content:space-between;text-align:start;width:100%;min-height:43px;background:transparent;color:var(--muted);padding:4px 1px;font:inherit;}
 .record-toggle:hover {background:var(--tint);}
@@ -259,6 +267,7 @@ main:has(#runs:not([hidden])) {max-width:1200px;}
 .runs-metrics dd {margin:2px 0 0;font-size:16px;font-weight:700;}
 .platform-card p {margin:6px 0 0;}
 .platform-card>.secondary {margin-top:9px;}
+.platform-setup-link {display:inline-block;margin-top:9px;padding:6px 0;font-weight:600;color:var(--accent-deep);}
 .runs-coverage {font-size:13px;color:var(--muted);}
 .runs-guard {margin-top:6px;}
 .runs-system {margin-top:10px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--paper);}
@@ -381,6 +390,7 @@ footer {margin:24px 0 12px;padding:12px 0;border-top:1px solid var(--line);font-
 /* Buying desk: one product, its measured prices, then the rest of the list. */
 .desk-bar,.desk-modes,.desk-pager,.desk-seller,.desk-actions,.desk-form-buttons,.desk-queue-heading,.ruler-head,.ruler-ends,.ruler-legend {display:flex;align-items:center;}
 .desk-bar {justify-content:space-between;gap:12px;margin:0 0 13px;}
+#desk-back-to-axis {margin-bottom:7px;min-height:44px;}
 .desk-modes {flex-wrap:wrap;gap:3px;}
 .desk-modes button,.desk-pager button {background:transparent;color:var(--muted);border:0;}
 .desk-modes button {min-height:39px;gap:6px;padding:6px 12px;border-radius:20px;font-size:14px;}
@@ -561,9 +571,10 @@ footer {margin:24px 0 12px;padding:12px 0;border-top:1px solid var(--line);font-
 .axis-caption,.axis-actions,.axis-evidence,.axis-stepper,.axis-detail-heading {display:flex;align-items:center;}
 .axis-caption {justify-content:space-between;gap:9px;padding:3px 0 7px;color:var(--muted);font-size:12px;}
 #axis-span {font-weight:600;color:var(--ink);}
-#axis-low-only {min-height:30px;padding:4px 10px;font-size:12px;color:#43506b;border:1px solid #cbd0dd;background:var(--paper);font-weight:550;}
-#axis-low-only[aria-pressed=true] {color:#fff;background:#334c77;border-color:#334c77;}
-#axis-low-only:hover {box-shadow:0 0 0 1px #a7b3c6;}
+.axis-filters {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:5px;}
+.axis-filters button {min-height:30px;padding:4px 10px;font-size:12px;color:#43506b;border:1px solid #cbd0dd;background:var(--paper);font-weight:550;}
+.axis-filters button[aria-pressed=true] {color:#fff;background:#334c77;border-color:#334c77;}
+.axis-filters button:hover {box-shadow:0 0 0 1px #a7b3c6;}
 .axis-sheet {border:1px solid var(--line);border-top:2px solid #383b59;background:var(--paper);}
 .axis-grid {display:grid;grid-template-columns:var(--axis-columns);align-items:center;}
 .axis-head {position:sticky;top:0;z-index:2;background:#ededf4;color:#525773;min-height:30px;border-bottom:1px solid var(--line);font-size:11px;font-weight:600;}
@@ -672,14 +683,11 @@ footer {margin:24px 0 12px;padding:12px 0;border-top:1px solid var(--line);font-
   .axis-name .product-thumbnail {position:absolute;top:12px;left:7px;width:36px;height:36px;}
   .axis-identity strong {font-size:13px;}
   .axis-identity small {font-size:11px;}
-  .axis-quote {grid-column:1;grid-row:2;flex-direction:row;align-items:baseline;justify-content:flex-start;flex-wrap:wrap;gap:0 5px;padding:2px 0 5px 52px;background:transparent;}
+  .axis-quote {grid-column:1;grid-row:2;align-items:flex-start;padding:2px 0 5px 52px;background:transparent;}
   .axis-row.is-open .axis-quote {background:transparent;}
   .axis-quote-line {gap:5px;}
   .axis-amount {font-size:19px;}
   .axis-assessment,.axis-compare {font-size:11px;}
-  .axis-compare {display:none;}
-  .axis-quote[data-estimate] .axis-compare {display:block;}
-  .axis-quote[data-estimate] .axis-compare .quote-reference {display:none;}
   .axis-track {display:flex;flex-direction:column;justify-content:center;gap:1px;grid-column:2;grid-row:1/3;min-height:54px;height:auto;padding:5px 7px 5px 0;}
   .axis-track .axis-plot {width:100%;height:20px;}
   .axis-trace-count {font-size:10px;}
@@ -694,8 +702,8 @@ footer {margin:24px 0 12px;padding:12px 0;border-top:1px solid var(--line);font-
   .axis-actions :is(.desk-shop-link,.desk-star,.desk-history,.desk-target>summary),.axis-stepper button,.axis-close {min-height:44px;}
   .axis-stepper {margin-left:auto;}
   .axis-evidence {gap:6px 9px;}
-  .axis-caption {gap:6px;}
-  #axis-low-only {min-height:38px;font-size:11px;padding-inline:7px;}
+  .axis-caption {gap:6px;flex-wrap:wrap;}
+  .axis-filters button {min-height:44px;font-size:11px;padding-inline:7px;}
   .view-tabs {width:100%;justify-content:space-between;gap:5px;}
   .view-tabs button {font-size:13px;}
 }

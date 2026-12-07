@@ -28,7 +28,7 @@ function model({jobs = [], seed = {}, session = "session-1", resultFailures = 0,
       async get(name) { return clone(m.alarms.get(name) || null); },
       async create(name, info) { const alarm = {name, ...clone(info)}; m.alarms.set(name, alarm); m.alarmsCreated.push(alarm); },
       async clear(name) { m.alarmsCleared.push(name); return m.alarms.delete(name); }},
-    tabs: {onUpdated: event(), async create({url, active}) { const t = {id: nextTab++, url, status: "complete", active}; tabs.set(t.id, t); m.created.push(clone(t)); return clone(t); },
+    tabs: {onUpdated: event(), onRemoved: event(), async create({url, active}) { const t = {id: nextTab++, url, status: "complete", active}; tabs.set(t.id, t); m.created.push(clone(t)); return clone(t); },
       async get(id) { if (!tabs.has(id)) throw new Error("No tab"); return clone(tabs.get(id)); },
       async remove(id) { m.closed.push(id); tabs.delete(id); },
       async sendMessage(id, message) {
@@ -134,9 +134,78 @@ test("manual and scheduled JD scans use a foreground tab while scheduled Taobao 
     assert.equal(m.created.length, 1);
     assert.equal(m.created[0].active, active);
     assert.equal(m.sent.at(-1).message.mode, "scan");
-    assert.equal(Boolean(m.sent.at(-1).message.earlyFinish), reason === "scheduled");
-    assert.equal(m.alarmsCreated.some(alarm => alarm.name.startsWith("cartwatch-finish:")), reason === "scheduled");
+    assert.equal(Boolean(m.sent.at(-1).message.earlyFinish), reason === "scheduled" || platform === "jd");
+    assert.equal(m.alarmsCreated.some(alarm => alarm.name.startsWith("cartwatch-finish:")), reason === "scheduled" || platform === "jd");
   }
+});
+
+test("JD manual scan preserves verified rows only when a later cart document is interrupted", async()=>{
+  for(const [status,epoch,recover,interruption] of [
+    ["adapter_unmatched",200,true],["adapter_unmatched",100,false],["failed",200,true,"coupon_dialog"],
+    ["ok",200,false],["needs_login",200,false],
+  ]){
+    const m=model({jobs:[{...job(),reason:"manual"}]});await boot(m);
+    const active=m.chrome.storage.local.data.cw_active_job;
+    const send=(type,pageEpoch,data)=>message(m,{type,pageEpoch,payload:data,jobId:active.job.id,runId:active.runId},
+      {id:"cartwatch-test",url:ownUrl,tab:{id:active.tabId,url:ownUrl},frameId:0});
+    assert.equal((await send("CW_PROGRESS",100,payload())).ok,true);
+    const saved=m.chrome.storage.session.data.cw_scan_progress;
+    await send("CW_RESULT",epoch,{...payload(),items:[],status,noRowsObserved:!interruption,interruption});
+    const posted=m.requests.find(r=>r.url.endsWith("/result")).body;
+    assert.equal(posted.status,recover?"partial":status);
+    assert.equal(posted.items.length,recover?1:0);
+    if(recover){
+      assert.equal(posted.captured_at,saved.capturedAt);assert.equal(posted.coverage,"unknown");
+      assert.match(posted.errors.join(" "),/刷新前双帧核验/);
+    }
+  }
+});
+
+test("JD verification saves only this run's checkpoint after the hold signal, keeping the tab open", async()=>{
+  for(const via of ["page","redirect","deadline","wrong-run"]){
+    const m=model({jobs:[{...job(),reason:"scheduled"}]});await boot(m);
+    const active=m.chrome.storage.local.data.cw_active_job;
+    const data={...payload(),expected_count:216};
+    assert.equal((await progress(m,data)).ok,true);
+    const saved=m.chrome.storage.session.data.cw_scan_progress;
+    if(via==="wrong-run")saved.runId="older-job";
+    const risk={status:"verification_required",coverage:"unknown",expected_count:null,items:[],errors:["请验证"]};
+    if(via==="redirect"){
+      m.tabs.get(active.tabId).url="https://cfe.m.jd.com/privatedomain/risk_handler/03101900/";
+      m.chrome.tabs.onUpdated.emit(active.tabId,{status:"complete"});await settle(m);
+    }else if(via==="deadline"){
+      active.finalizeAt=Date.now()-1;await m.chrome.storage.local.set({cw_active_job:active});
+      m.finalizeResponse={payload:risk};await deadlineAlarm(m,active);
+    }else await result(m,{payload:risk});
+    const signals=m.requests.filter(r=>r.url.endsWith("/signal"));
+    assert.equal(signals.length,1);assert.equal(signals[0].body.status,"verification_required");
+    const posted=m.requests.find(r=>r.url.endsWith("/result"));
+    assert.ok(m.requests.indexOf(signals[0])<m.requests.indexOf(posted));
+    assert.equal(posted.body.status,via==="wrong-run"?"verification_required":"partial");
+    if(via!=="wrong-run"){
+      assert.equal(posted.body.coverage,"partial");assert.deepEqual(posted.body.items,data.items);
+      assert.equal(posted.body.captured_at,saved.capturedAt);
+    }else assert.equal(posted.body.items.length,0);
+    assert.deepEqual(m.closed,[]);
+    assert.equal((await message(m,{type:"CW_APPROVALS"})).platforms.jd.approved,true);
+    const fetch=m.fetch;globalThis.fetch=(url,args)=>url.endsWith("/scan")
+      ? {ok:false,status:429,json:async()=>({error:"已暂停",safety:{manual_hold:true,reason:"网站要求人工验证"}})} : fetch(url,args);
+    const retry=await message(m,{type:"CW_SMART_SCAN",platform:"jd"});
+    assert.equal(retry.ok,false);assert.match(retry.error,/工作台恢复/);
+    assert.equal(m.created.length,1);
+  }
+});
+
+test("smart scan on a previously revoked JD rule waits for manual verification without opening a check",async()=>{
+  const m=model({preapproved:false,seed:{cw_approvals:{jd:{requiresReview:true}}}});
+  const fetch=m.fetch;
+  m.fetch=(url,options)=>url.endsWith("/state")
+    ? {ok:true,json:async()=>({extension_protocol:3,safety:{jd:{manual_hold:true,reason:"网站要求人工验证"}}})}
+    :fetch(url,options);
+  await boot(m);
+  const retry=await message(m,{type:"CW_SMART_SCAN",platform:"jd"});
+  assert.equal(retry.ok,false);assert.match(retry.error,/工作台恢复/);
+  assert.equal(m.requests.some(r=>r.url.endsWith("/scan")),false);assert.equal(m.created.length,0);
 });
 
 test("scheduled JD keeps a login or verification tab and closes an owned cart tab after success", async () => {
@@ -587,6 +656,21 @@ test("first pairing waits for platform readiness; manual scan readies only that 
   assert.equal(m.created[0].active,true);
 });
 
+test("confirming login enables the next scheduled claim without requesting a manual scan", async () => {
+  const m=model({jobs:[{...job(),reason:"scheduled"}],seed:{cw_ready_platforms:["taobao"]}});
+  await boot(m);
+  const claims=()=>m.requests.filter(r=>r.url.endsWith("/jobs/claim"));
+  assert.deepEqual(claims().at(-1).body.platform_setup,{jd:"login"});
+  assert.equal(m.created.length,0);
+
+  assert.equal((await message(m,{type:"CW_CONFIRM_LOGIN",platform:"jd"})).ok,true);
+  assert.equal(m.created.length,0);
+  await boot(m);
+  assert.deepEqual(claims().at(-1).body.platforms,["jd","taobao"]);
+  assert.equal(m.chrome.storage.local.data.cw_active_job.job.reason,"scheduled");
+  assert.equal(m.requests.some(r=>r.url.endsWith("/scan")),false);
+});
+
 test("first pairing with one ready platform claims only it; legacy pairing still readies both", async () => {
   const ready=model({
     jobs:[
@@ -738,7 +822,7 @@ test("one scan action retries login failure as a read-only check and requires a 
   assert.equal(m.requests.filter(request => request.url.endsWith("/scan")).length, 2);
 });
 test("risk results after default scanning require review and cannot re-enable default scanning", async () => {
-  for(const status of ["needs_login","verification_required","adapter_unmatched"]){
+  for(const status of ["needs_login","adapter_unmatched"]){
     const m=model({preapproved:false});await boot(m);
     assert.equal((await message(m,{type:"CW_DEFAULT_SCAN",platform:"jd"})).ok,true,status);
     assert.equal((await result(m,{payload:{status,coverage:"unknown",expected_count:null,items:[],errors:[status]}})).ok,true,status);
@@ -901,6 +985,32 @@ test("revoked acceptance cancels the active local job and prompts a fresh check"
   assert.equal(m.chrome.storage.local.data.cw_last_status.status, "acceptance_required");
   assert.match(m.chrome.storage.local.data.cw_last_status.message, /重新运行采集检查并批准/);
   assert.equal(m.created.length, 1);
+});
+
+test("closing the active JD tab cancels immediately and leaves smart scan available", async () => {
+  const m = model({jobs: [{...job(), reason: "scheduled"}]});
+  const fetch = m.fetch;
+  m.fetch = async (...args) => {
+    const response = await fetch(...args);
+    return args[0].endsWith("/jobs/claim") ? {...response, json: async () => ({
+      ...await response.json(), tab_close_cancellation: true,
+    })} : response;
+  };
+  await boot(m);
+  m.chrome.tabs.onRemoved.emit(567);
+  await settle(m);
+  assert.equal(m.requests.filter(x => x.url.endsWith("/result")).length, 0);
+  const {tabId}=m.chrome.storage.local.data.cw_active_job;
+  m.tabs.delete(tabId);
+  m.chrome.tabs.onRemoved.emit(tabId);
+  await settle(m);
+  const cancelled=m.requests.find(x => x.url.endsWith("/result")).body;
+  assert.equal(cancelled.local_cancellation, "tab_closed");
+  assert.deepEqual(cancelled.items, []);
+  assert.equal(m.chrome.storage.local.data.cw_last_status.status, "tab_closed");
+  assert.equal(m.chrome.storage.local.data.cw_active_job, undefined);
+  assert.equal((await message(m, {type:"CW_SMART_SCAN",platform:"jd"})).mode,"scan");
+  assert.equal(m.created.length,2);
 });
 
 test("formal Taobao scans retain 82 unavailable samples alongside up to 32 other samples", async () => {

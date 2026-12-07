@@ -322,9 +322,12 @@ try {
   await page.screenshot({path:path.join(screenshotDir,'buying-desk-mobile.png'),animations:'disabled'});
   pass('360/375/390/1440px 核价页布局无横向溢出');
 
-  await page.locator('[data-view="changes"]').click();
+  await page.locator('[data-view="all"]').click();
   await page.waitForFunction(()=>document.querySelectorAll('#items > tr.item-row').length>0);
-  assert.equal(await page.locator('[data-view="changes"]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('[data-view="all"]').getAttribute('aria-pressed'),'true');
+  await page.locator('#item-filters summary').click();
+  await page.locator('#item-filter').selectOption('changed');
+  await page.locator('#item-filters summary').click();
   const legacyDrop=page.locator('#items > tr.item-row').filter({hasText:'区间净降咖啡壶'});
   assert.equal(await legacyDrop.count(),1);
   const detail=legacyDrop.locator('xpath=following-sibling::tr[1]');
@@ -338,7 +341,7 @@ try {
   await page.locator('[data-tab="reports"]').click();
   await page.locator('#run-report').click();
   await page.waitForFunction(()=>document.querySelector('#report-content').textContent.includes('CartWatch 重点关注简报'),{},{timeout:15000});
-  pass('旧变价清单、商品详情趋势和本地定时报告入口保持可用');
+  pass('全部商品变价筛选、商品详情趋势和本地定时报告入口保持可用');
 
   await page.locator('[data-tab="products"]').click();
   await page.locator('[data-view="review"]').click();

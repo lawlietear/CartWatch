@@ -422,6 +422,33 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cart URL"):
             self.store.ingest(self.snapshot([newcomer], source_url="https://cart.jd.hk.example.invalid/cart_index"))
 
+    def test_jd_lv1_member_price_is_separate_from_newcomer_and_generic_member_price(self):
+        newcomer = self.row(15500, price_kind="jd_newcomer_estimate", price_text="新人到手价 ¥155")
+        self.assertEqual(self.store.ingest(self.snapshot([newcomer]))["accepted"], 1)
+        self.advance(hours=1)
+        member = self.row(14900, price_kind="jd_member_estimate", price_text="会员到手价 ¥149")
+        self.assertEqual(self.store.ingest(self.snapshot([member]))["accepted"], 1)
+        self.advance(hours=1)
+        lv1 = self.row(14400, price_kind="jd_lv1_member_estimate", price_text="Lv1会员到手价 ¥144")
+        outcome = self.store.ingest(self.snapshot([lv1]))
+        self.assertEqual((outcome["accepted"], outcome["alerts_created"]), (1, 0))
+        self.assertIsNone(self.item()["previous_price_fen"])
+        self.store.update_item(self.item()["id"], {"priority": True})
+        self.assertIn("Lv1 会员到手预估价", render_markdown(self.store.build_report()))
+        wrong_label = lv1 | {"price_text": "Lv2会员到手价 ¥144"}
+        self.assertEqual(self.store.ingest(self.snapshot([wrong_label]))["rejected"], 1)
+
+    def test_jd_flash_sale_price_has_its_own_history_and_requires_its_exact_label(self):
+        self.assertEqual(self.store.ingest(self.snapshot([self.row(39900)]))["accepted"], 1)
+        self.advance(hours=1)
+        flash = self.row(32900, price_kind="jd_flash_sale_display", price_text="秒杀价 ￥329.00")
+        result = self.store.ingest(self.snapshot([flash]))
+        self.assertEqual((result["accepted"], result["alerts_created"]), (1, 0))
+        self.assertIsNone(self.item()["previous_price_fen"])
+        self.store.update_item(self.item()["id"], {"priority": True})
+        self.assertIn("秒杀价", render_markdown(self.store.build_report()))
+        self.assertEqual(self.store.ingest(self.snapshot([flash | {"price_text": "到手价 ¥329"}]))["rejected"], 1)
+
     def test_unconfirmed_price_labels_stay_in_the_local_scan_result(self):
         label = "开门红超值到手价"
         scan = self.snapshot([], platform="taobao", status="partial", coverage="unknown", expected_count=None,
@@ -478,6 +505,32 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.store.finish_job(job["id"], cancellation())["cancelled"])
         after = self.store.safety_status()["taobao"]
         self.assertEqual(after["next_allowed_at"], guard["next_allowed_at"])
+        self.assertFalse(after["can_scan_manually"])
+
+    def test_closed_cart_tab_allows_manual_retry_but_preserves_real_site_backoff(self):
+        self.store.collection_limits["min_gap_seconds"] = 900
+        scheduled = self.store.enqueue_job("jd", reason="scheduled")
+        self.store.claim_job("worker")
+        cancelled = self.snapshot([], status="failed", coverage="unknown", expected_count=None,
+                                  local_cancellation="tab_closed", errors=["采集标签已关闭"])
+        outcome = self.store.finish_job(scheduled["id"], cancelled)
+        self.assertEqual((outcome["cancelled"], outcome["local_cancellation"], outcome["accepted"]),
+                         (True, "tab_closed", 0))
+        self.assertTrue(self.store.finish_job(scheduled["id"], cancelled)["duplicate"])
+        automatic = self.store.safety_status()["jd"]
+        self.assertEqual((automatic["can_scan"], automatic["can_scan_manually"], automatic["failures"]),
+                         (False, True, 0))
+        self.assertEqual(self.store.list_items(), [])
+
+        manual = self.store.enqueue_job("jd", reason="manual")
+        self.store.claim_job("worker")
+        guard = self.store.safety_signal("jd", manual["id"], "jd-real-verification", "verification_required")
+        second = self.snapshot([], status="failed", coverage="unknown", expected_count=None,
+                               local_cancellation="tab_closed", errors=["采集标签已关闭"])
+        self.store.finish_job(manual["id"], second)
+        after = self.store.safety_status()["jd"]
+        self.assertEqual(after, guard)
+        self.assertTrue(after["manual_hold"])
         self.assertFalse(after["can_scan_manually"])
 
     def test_taobao_empty_variant_labels_are_not_trusted_specifications(self):

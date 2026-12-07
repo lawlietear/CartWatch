@@ -21,18 +21,21 @@ let platform = Object.hasOwn(platformNames,savedPlatform)?savedPlatform:'all';
 let itemView = 'timeline';
 let axisSelection = null;
 let changeHours = 24;
-let axisPeriod = 24;
+let longViewPeriod = 24;
 let shortPeriod = 24;
 let axisOpenVersion=0;
 const longWindows=new Map();
 const periodNames={24:'24 小时',48:'48 小时',168:'近一周',336:'近两周',720:'近一月',2160:'近一季',4320:'近半年',8760:'近一年'};
 const periodMark=()=>changeHours<=48?changeHours+'h':periodNames[changeHours];
+const supportsLongPeriod=view=>view!=='focus';
 let deskMode = 'ready';
 let deskOpened = false;
 let deskSearchChanged = false;
 let deskSelectedId = null;
 let deskOrder = [];
 let followDeskItem = null;
+let deskEntryFocus = false;
+let deskFromAxis = false;
 let toastTimer;
 let refreshVersion = 0;
 let trendVersion = 0;
@@ -119,9 +122,6 @@ function renderCounts(){
   const samples=$('products').hidden?state.items:items;
   const latest=samples.reduce((last,i)=>i.last_seen>last?i.last_seen:last,'');
   $('last-refresh').textContent=latest?'最近采样 '+date(latest):'等候首次采样';
-  const cutoff=new Date(Date.now()-shortPeriod*3600000).toISOString();
-  $('change-count').textContent=items.filter(i=>(i.recent_changes||[]).some(change=>
-    change.at>=(i.price_windows?.[shortPeriod]?.start||cutoff))).length;
   $('freshness-label').textContent='超过 '+(state.health?.freshness_minutes??state.config.scan_interval_minutes*1.5+5)+' 分钟未取得有效样本';
 }
 async function saveItem(item,changes,message){
@@ -158,13 +158,6 @@ async function refresh(loadSettings=false, afterEdit=false) {
     const a=state.agent_status||{};
     $('agent-status').textContent=agentLabel(a.status)+((a.finished_at||a.generated_at)?' · '+date(a.finished_at||a.generated_at):'')+(a.error?' · '+a.error:'');
     $('run-report').disabled=a.status==='running';
-    const health=[];
-    if(!heartbeat || Date.now()-Date.parse(heartbeat)>10*60000)health.push(heartbeat?'插件已超过 10 分钟未连接，采集任务可能无法执行。':'插件尚未连接，请先完成浏览器配对。');
-    for(const p of ['jd','taobao']){
-      const job=state.jobs.find(j=>j.platform===p);
-      if(job && ['failed','expired'].includes(job.status) && !job.result?.cancelled)health.push((p==='jd'?'京东':'淘宝')+'最近一次采集未成功，请查看采集记录。');
-    }
-    $('collection-health').textContent=health.join(' ');$('collection-health').hidden=!health.length;
     if(afterEdit || followDeskItem!=null || (!document.activeElement?.classList.contains('target-input') &&
       !document.querySelector('.desk-target[open]') && !$('history-panel').contains(document.activeElement)))renderItems();
     renderOperations();
@@ -189,7 +182,11 @@ function reachedTarget(item) {
 function selectItemView(view) {
   if(view!==itemView)closeTrend();
   itemView=view;
-  changeHours=view==='timeline'?axisPeriod:shortPeriod;
+  if(view!=='review'){deskFromAxis=false;deskEntryFocus=false;}
+  const filters=$('item-filter');
+  filters.querySelector('[value="changed"]').hidden=view!=='all';
+  if(view!=='all' && filters.value==='changed')filters.value='all';
+  changeHours=supportsLongPeriod(view)?longViewPeriod:shortPeriod;
   syncRangeControls();
   document.querySelectorAll('[data-view]').forEach(button=>{
     const selected=button.dataset.view===view;
@@ -211,13 +208,13 @@ function icon(name) {
   return glyph;
 }
 
-const viewNames={timeline:'价格时间轴',review:'买前核价',changes:'变价商品',focus:'重点关注',all:'全部商品'};
-const defaultSort={timeline:'changed',review:'decision',changes:'changed',focus:'priority',all:'cart'};
+const viewNames={timeline:'价格时间轴',review:'买前核价',focus:'重点关注',all:'全部商品'};
+const defaultSort={timeline:'changed',review:'decision',focus:'priority',all:'cart'};
 const priceKindNames={cart_display:'购物车采样价',product_display:'商品页展示价',app_display:'App 展示价',member_display:'会员展示价',coupon_estimate:'券后预估价',
   jd_plus_estimate:'PLUS 到手预估价',jd_government_estimate:'政府补贴预估价',jd_newcomer_estimate:'新人到手预估价',
   jd_subsidy_estimate:'补贴到手预估价',jd_claimed_subsidy_estimate:'领取补贴后预估价',
-  jd_subsidized_display:'补贴展示价',jd_member_estimate:'会员到手预估价',
-  jd_bundle_display:'套装展示价',jd_bundle_estimate:'套装到手预估价'};
+  jd_subsidized_display:'补贴展示价',jd_member_estimate:'会员到手预估价',jd_lv1_member_estimate:'Lv1 会员到手预估价',
+  jd_flash_sale_display:'秒杀价',jd_bundle_display:'套装展示价',jd_bundle_estimate:'套装到手预估价'};
 
 function productThumbnail(item) {
   const frame=el('span','product-thumbnail');
@@ -345,35 +342,58 @@ function targetSettings(item) {
   return wrap;
 }
 
+function renderChangeEvents(timeline, events){
+  timeline.replaceChildren();
+  const first=events[0];
+  const base=el('li','event-reference');
+  const baseTime=el('time',null,date(first.previous_at));
+  baseTime.dateTime=first.previous_at;
+  base.append(baseTime,el('b',null,money(first.previous_fen)),el('small',null,'变价前'));
+  timeline.append(base);
+  for(const event of events){
+    const point=el('li','event-point '+changeDirection(event));
+    if(event.after_gap)point.classList.add('after-gap');
+    const time=el('time',null,date(event.at));
+    time.dateTime=event.at;
+    const delta=event.price_fen-event.previous_fen;
+    point.append(time,el('b',null,money(event.price_fen)),el('small',null,
+      (delta<0?'降价 ':'涨价 ')+signedMoney(delta)+(event.after_gap?' · 采样有缺口':'')));
+    timeline.append(point);
+  }
+}
+
 function detailRow(item, events, itemWindow) {
   const row=el('tr','item-detail'), cell=el('td');
   row.id='detail-'+item.id;
   cell.colSpan=4;
   const strip=el('div','detail-strip');
-  const timeline=el('ol','change-events');
-  timeline.dataset.itemId=item.id;
-  timeline.setAttribute('aria-label','按时间排列的变价记录');
-  timeline.tabIndex=0;
   if(events.length){
-    const first=events[0];
-    const base=el('li','event-reference');
-    const baseTime=el('time',null,date(first.previous_at));
-    baseTime.dateTime=first.previous_at;
-    base.append(baseTime,el('b',null,money(first.previous_fen)),el('small',null,'变价前'));
-    timeline.append(base);
-    for(const event of events){
-      const point=el('li','event-point '+changeDirection(event));
-      if(event.after_gap)point.classList.add('after-gap');
-      const time=el('time',null,date(event.at));
-      time.dateTime=event.at;
-      const delta=event.price_fen-event.previous_fen;
-      point.append(time,el('b',null,money(event.price_fen)),el('small',null,
-        (delta<0?'降价 ':'涨价 ')+signedMoney(delta)+(event.after_gap?' · 采样有缺口':'')));
-      timeline.append(point);
-    }
+    const timeline=el('ol','change-events');
+    timeline.dataset.itemId=item.id;
+    timeline.setAttribute('aria-label','按时间排列的变价记录');
+    timeline.tabIndex=0;
+    renderChangeEvents(timeline,events);
     strip.append(timeline);
+    const record=item.timelineRecord;
+    if(record && record.count>events.length){
+      const more=el('button','secondary','查看全部 '+record.count+' 次变价');
+      more.type='button';
+      more.addEventListener('click',async()=>{
+        more.disabled=true;
+        try{
+          const full=record.fullEvents||await allAxisEvents(item);
+          if(!more.isConnected)return;
+          renderChangeEvents(timeline,full);
+          timeline.focus({preventScroll:true});
+          more.remove();
+        }catch(error){if(more.isConnected)toast(error.message);}
+        finally{more.disabled=false;}
+      });
+      strip.append(more);
+    }
   }else{
-    strip.append(el('p','detail-empty','最近 '+changeHours+' 小时未观察到变价。'));
+    const range=changeHours<=48?'最近 '+periodNames[changeHours]:periodNames[changeHours];
+    strip.append(el('p','detail-empty',range+'未观察到变价。'));
     if(item.last_change){
       const old=item.last_change;
       strip.append(el('span','detail-meta','上次变价 '+date(old.at)+' · '+money(old.previous_fen)+' → '+money(old.price_fen)));
@@ -388,11 +408,7 @@ function detailRow(item, events, itemWindow) {
   historyBtn.addEventListener('click',()=>showHistory(item,row,historyBtn,initialHours).catch(error=>toast(error.message)));
   strip.append(historyBtn);
   const review=el('button','quiet','在核价单查看');
-  review.addEventListener('click',()=>{
-    followDeskItem=item.id;deskSelectedId=item.id;selectItemView('review');
-    $('desk-title')?.focus({preventScroll:true});
-    $('desk-card').scrollIntoView({block:'nearest'});
-  });
+  review.addEventListener('click',()=>openDeskItem(item));
   strip.append(review);
   const meta=el('div','detail-meta');
   const facts=['最近采样 '+date(item.last_seen),'监控最低 '+money(item.monitor_low_fen),item.quantity+' 件'];
@@ -416,12 +432,17 @@ function productRow(item, events) {
   const itemWindow=item.price_windows?.[changeHours], latest=events.at(-1);
   const current=el('td','current-cell');
   current.dataset.label='当前价格';
-  current.append(el('strong','price',money(item.price_fen)));
-  if(item.seen_in_latest_scan===false || stale(item))
-    current.append(el('span','sample-warning',item.seen_in_latest_scan===false?'本轮缺价':'旧样本'));
-  if(reachedTarget(item))current.append(el('span','target-hit','已达目标价'));
+  const position=quotePosition(item);
+  const quote=el('div','current-quote '+position.tone);
+  const line=el('div','current-quote-line');
+  line.append(el('strong','price',money(item.price_fen)));
+  if(position.tone==='uncertain')line.append(el('span','sample-warning',position.label));
+  else if(position.label)line.append(el('span','quote-status',position.label));
+  quote.append(line,rangeLowStrip(item,itemWindow,position));
+  if(position.tone==='uncertain' && item.last_seen)quote.append(el('small','axis-compare',date(item.last_seen)));
+  current.append(quote);
   const net=el('td','net-cell');
-  net.dataset.label=changeHours+' 小时净变化';
+  net.dataset.label=periodNames[changeHours]+'净变化';
   if(itemWindow?.change_fen!=null){
     net.append(movement(itemWindow.change_fen,'net-change'),
       el('span','reference-price',money(itemWindow.reference_fen)+' → '+money(itemWindow.last_fen)));
@@ -435,7 +456,7 @@ function productRow(item, events) {
   const caption=el('span','record-caption');
   if(latest){
     caption.append(movement(latest.price_fen-latest.previous_fen,'price-change'),
-      el('span','record-count',events.length+' 次变价'));
+      el('span','record-count',(item.timelineRecord?.count??events.length)+' 次变价'));
     if(latest.new_low)caption.append(el('small','record-low','监控新低'));
   }else caption.append(el('span','record-count','采样详情'));
   toggle.append(caption,icon('caret-down'));
@@ -536,7 +557,7 @@ function priceRuler(item) {
   const single=low===high, delayed=stale(item)||item.seen_in_latest_scan===false||count===0;
   const panel=el('div','price-ruler');
   const head=el('div','ruler-head');
-  head.append(el('span',null,delayed?'上次采样价':priceKindNames[item.price_kind]||'页面采样价'),el('small',null,changeHours+' 小时 · '+count+' 次采样'));
+  head.append(el('span',null,delayed?'上次采样价':priceKindNames[item.price_kind]||'页面采样价'),el('small',null,periodNames[changeHours]+' · '+count+' 次采样'));
   const price=el('div','desk-price'), value=item.price_fen;
   if(value!=null){
     const [integer,decimal]=(value/100).toFixed(2).split('.');
@@ -635,6 +656,13 @@ function deskHero(item, signal) {
 }
 
 let deskLimit=8;
+function openDeskItem(item) {
+  deskFromAxis=itemView==='timeline';
+  deskEntryFocus=true;
+  followDeskItem=deskSelectedId=item.id;
+  selectItemView('review');
+}
+
 function selectDeskItem(id, jump=false) {
   if(id==null)return;
   if(id!==deskSelectedId)closeTrend();
@@ -647,13 +675,17 @@ function selectDeskItem(id, jump=false) {
 function renderBuyingDesk(items, events, sort) {
   const desk=$('buying-desk'), active=desk.contains(document.activeElement)?document.activeElement:null;
   const groups={ready:[],observe:[],verify:[]};
+  let followMode=null;
   for(const item of items){
     const signal=deskSignal(item,events.get(item.id)||[]);
     groups[signal.mode].push({item,signal});
-    if(followDeskItem===item.id)deskMode=signal.mode;
+    if(followDeskItem===item.id)followMode=signal.mode;
   }
   followDeskItem=null;
-  if(items.length && (!deskOpened || (deskSearchChanged && !groups[deskMode].length))){
+  if(followMode){
+    deskMode=followMode;
+    deskOpened=true;
+  }else if(items.length && (!deskOpened || (deskSearchChanged && !groups[deskMode].length))){
     deskMode=['ready','observe','verify'].find(mode=>groups[mode].length);
     deskOpened=true;
   }
@@ -668,7 +700,8 @@ function renderBuyingDesk(items, events, sort) {
       || changeRatio(b.item)-changeRatio(a.item) || b.item.last_seen.localeCompare(a.item.last_seen)
       || String(a.item.id).localeCompare(String(b.item.id)));
   }
-  $('change-summary').textContent='监控 '+cartItems().length+' 件商品 · 最近 '+changeHours+' 小时有 '+events.size+' 件变价';
+  $('change-summary').textContent='监控 '+cartItems().length+' 件商品 · '+periodNames[changeHours]+'有 '+events.size+' 件变价';
+  $('desk-back-to-axis').hidden=!deskFromAxis;
   for(const button of desk.querySelectorAll('[data-desk-mode]')){
     button.setAttribute('aria-pressed',String(button.dataset.deskMode===deskMode));
     button.querySelector('span').textContent=groups[button.dataset.deskMode].length;
@@ -689,6 +722,7 @@ function renderBuyingDesk(items, events, sort) {
   empty.hidden=Boolean(current)||!state.items.length;card.hidden=!current;$('desk-queue').hidden=group.length<2;
   empty.replaceChildren();picks.replaceChildren();
   if(!current){
+    deskEntryFocus=false;
     card.replaceChildren();
     if(!state.items.length)return;
     const filtered=$('search').value.trim() || $('item-filter').value!=='all';
@@ -729,7 +763,11 @@ function renderBuyingDesk(items, events, sort) {
       picks.append(more);
     }
   }
-  if(active && !active.isConnected){
+  if(deskEntryFocus){
+    deskEntryFocus=false;
+    $('desk-title')?.focus({preventScroll:true});
+    card.scrollIntoView({block:'nearest'});
+  }else if(active && !active.isConnected){
     const selector=active.id==='desk-title'?'#desk-title':active.matches('.desk-pick')?'.desk-pick[data-item-id="'+active.dataset.itemId+'"]':
       active.matches('.desk-star,.desk-history,.desk-shop-link,.desk-show-title')?'.'+[...active.classList].find(c=>c.startsWith('desk-')):
       active.tagName==='SUMMARY'?'.desk-target>summary':null;
@@ -739,6 +777,7 @@ function renderBuyingDesk(items, events, sort) {
 
 const axisChartSelection=new WeakMap();
 let axisLowOnly=false;
+let axisIncludeWatch=false;
 const axisTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const axisDay=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'long',day:'numeric'});
 const axisMoney=fen=>money(Math.abs(fen)).replace(/\.00$/,'');
@@ -826,13 +865,10 @@ function showAxisSelection(row,item,events,at) {
   history.dataset.axisFocus='history';history.setAttribute('aria-controls','history-panel');
   history.setAttribute('aria-expanded',String(trendItem?.id===item.id));history.append(icon('chart-line'),'历史走势');
   history.addEventListener('click',()=>showHistory(item,detail,history,168).catch(error=>toast(error.message)));
-  const href=safeLink(item.url);
-  if(href){
-    const link=el('a','desk-shop-link','去'+(item.platform==='jd'?'京东':'淘宝')+'核价');
-    link.dataset.axisFocus='shop';
-    link.href=href;link.target='_blank';link.rel='noopener noreferrer';link.append(icon('arrow-right'));
-    actions.append(link);
-  }
+  const review=el('button','desk-shop-link','在核价单查看');
+  review.type='button';review.dataset.axisFocus='review';review.append(icon('arrow-right'));
+  review.addEventListener('click',()=>openDeskItem(item));
+  actions.append(review);
   const star=priorityButton(item,true);star.dataset.axisFocus='star';
   actions.append(deskTarget(item),star,history);
   detail.append(actions,el('small','axis-last-sample','最近采样 '+date(item.last_seen)));row.append(detail);
@@ -849,7 +885,18 @@ function quotePosition(item) {
   if(range.sample_count===1)return {label:'仅一次采样',tone:'neutral'};
   if(range.low_fen===range.high_fen)return {label:'期间同价',tone:'neutral'};
   if(item.price_fen===range.low_fen)return {label:'区间最低',tone:'favorable'};
-  return {label:'距低点 '+axisMoney(item.price_fen-range.low_fen),tone:'neutral'};
+  return {label:'',tone:'neutral'};
+}
+
+function rangeLowStrip(item, range, position) {
+  if(!range?.sample_count || range.low_fen==null)
+    return el('span','range-low range-low-empty',periodMark()+' 无采样');
+  const strip=el('span','range-low');
+  strip.append(el('span','range-low-label',periodMark()+' 最低'),el('strong','range-low-amount',money(range.low_fen)));
+  const difference=item.price_fen-range.low_fen;
+  if(position.tone!=='uncertain' && difference>0)
+    strip.append(el('span','range-low-gap','高 '+money(difference)));
+  return strip;
 }
 
 function axisQuote(item) {
@@ -861,18 +908,19 @@ function axisQuote(item) {
     const [integer,decimal]=(item.price_fen/100).toFixed(2).split('.');
     value.append(el('span','axis-currency','¥'),integer,el('span','axis-cents','.'+decimal));
   }
-  top.append(value,el('span','axis-assessment',position.label));
+  top.append(value);
+  if(position.label)top.append(el('span','axis-assessment',position.label));
   const meta=el('small','axis-compare');
   if(item.price_kind && item.price_kind!=='cart_display'){
-    meta.append(priceKindNames[item.price_kind]||'页面展示价');quote.dataset.estimate='';
+    meta.append(priceKindNames[item.price_kind]||'页面展示价');
   }
   let reference='';
   if(position.tone==='uncertain')reference=date(item.last_seen);
   else if(axisTargetReached(item))reference='目标 '+money(item.target_fen);
-  else if(position.tone!=='favorable' && range?.sample_count>1 && range.low_fen!==range.high_fen)reference=periodMark()+' 低点 '+money(range.low_fen);
-  else if(range?.sample_count)reference=periodMark()+' · '+range.sample_count+' 次采样';
-  if(reference)meta.append(el('span','quote-reference',(meta.textContent?' · ':'')+reference));
-  quote.append(top,meta);return quote;
+  if(reference)meta.append((meta.textContent?' · ':'')+reference);
+  quote.append(top,rangeLowStrip(item,range,position));
+  if(meta.textContent)quote.append(meta);
+  return quote;
 }
 
 // X uses the common clock. Each SKU's observed prices determine its own Y scale.
@@ -1027,8 +1075,9 @@ function renderPriceTimeline(items,eventMap,longData,source) {
   $('price-timeline').querySelector('.axis-sheet').hidden=!items.length;
   $('price-timeline').querySelector('.axis-caption').hidden=!state.items.length;
   $('axis-low-only').setAttribute('aria-pressed',String(axisLowOnly));
+  $('axis-include-watch').setAttribute('aria-pressed',String(axisIncludeWatch));
   const filtered=$('search').value.trim()||$('item-filter').value!=='all';
-  $('axis-empty-title').textContent=axisLowOnly&&!filtered?'本时段没有符合达标或区间最低条件的动态':filtered?'没有符合筛选条件的动态':periodNames[changeHours]+'暂无商品动态';
+  $('axis-empty-title').textContent=axisLowOnly&&!filtered?'本时段没有符合达标或区间最低条件的动态':filtered?'没有符合筛选条件的动态':periodNames[changeHours]+(axisIncludeWatch?'暂无商品动态':'未观察到变价');
   $('axis-browse').textContent=axisLowOnly?'取消低价筛选':filtered?'清除筛选':'查看全部商品';
   $('axis-search-all').hidden=!$('search').value.trim();
   if(previousRow && focusKey){
@@ -1041,6 +1090,15 @@ function renderPriceTimeline(items,eventMap,longData,source) {
 $('axis-low-only').addEventListener('click',()=>{
   axisLowOnly=!axisLowOnly;
   if(state)renderItems();
+});
+$('axis-include-watch').addEventListener('click',()=>{
+  axisIncludeWatch=!axisIncludeWatch;
+  if(state)renderItems();
+});
+$('desk-back-to-axis').addEventListener('click',()=>{
+  selectItemView('timeline');
+  const target=document.querySelector('#axis-detail [data-axis-focus="review"]')||document.querySelector('[data-view="timeline"]');
+  target.focus();
 });
 $('axis-search-all').addEventListener('click',()=>{selectItemView('all');$('search').focus();});
 $('axis-browse').addEventListener('click',()=>{
@@ -1081,7 +1139,7 @@ function longWindow(hours){
   api('timeline?hours='+hours,'GET',undefined,60000).then(result=>{
     entry.data=result;
   }).catch(error=>{entry.error=error.message;}).finally(()=>{
-    if(token===session && state && itemView==='timeline' && changeHours===hours && longWindows.get(hours)===entry)renderItems();
+    if(token===session && state && supportsLongPeriod(itemView) && changeHours===hours && longWindows.get(hours)===entry)renderItems();
   });
   return entry;
 }
@@ -1095,13 +1153,13 @@ function projectedItems(data,items){
   });
 }
 
-function showAxisLoading(entry){
+function showRangeLoading(entry){
   closeTrend();visibleThumbnails.disconnect();
-  $('price-timeline').hidden=false;$('buying-desk').hidden=true;
+  $('price-timeline').hidden=itemView!=='timeline';$('buying-desk').hidden=true;
   for(const selector of ['.table-wrap','.list-foot','.axis-sheet','.axis-caption'])document.querySelector(selector).hidden=true;
-  for(const id of ['axis-empty','empty','platform-empty','changes-empty','focus-empty'])$(id).hidden=true;
+  for(const id of ['axis-empty','empty','platform-empty','focus-empty'])$(id).hidden=true;
   $('axis-list').replaceChildren();
-  if(!$('products').hidden)$('page-title').textContent=viewNames.timeline;
+  if(!$('products').hidden)$('page-title').textContent=viewNames[itemView];
   $('axis-loading').hidden=false;
   $('change-summary').textContent=periodNames[changeHours]+' · '+changeHours/24+' 天';
   $('axis-loading').querySelector('p').textContent=entry.error?'读取价格记录失败：'+entry.error:'正在读取'+periodNames[changeHours]+'的价格记录…';
@@ -1110,10 +1168,10 @@ function showAxisLoading(entry){
 $('axis-loading').querySelector('button').addEventListener('click',()=>{longWindows.delete(changeHours);renderItems();});
 
 function renderItems() {
-  const focus=itemView==='focus', changes=itemView==='changes', timeline=itemView==='timeline';
+  const focus=itemView==='focus', timeline=itemView==='timeline';
   const currentCart=cartItems();
-  const long=timeline && changeHours>48 && currentCart.length?longWindow(changeHours):null;
-  if(long && !long.data){showAxisLoading(long);return;}
+  const long=supportsLongPeriod(itemView) && changeHours>48 && currentCart.length?longWindow(changeHours):null;
+  if(long && !long.data){showRangeLoading(long);return;}
   $('axis-loading').hidden=true;
   const source=long?projectedItems(long.data,currentCart):currentCart;
   const recentChanges=new Map();
@@ -1123,13 +1181,13 @@ function renderItems() {
     const events=(item.recent_changes||[]).filter(change=>change.at>=cutoff);
     if(events.length)recentChanges.set(item.id,events);
   }
-  if(!long)$('change-count').textContent=recentChanges.size;
-  const scope=focus?source.filter(i=>i.priority):changes?source.filter(i=>recentChanges.has(i.id)):
-    timeline?source.filter(i=>i.priority||recentChanges.has(i.id)||axisTargetReached(i)):source;
+  const scope=focus?source.filter(i=>i.priority):
+    timeline?source.filter(i=>recentChanges.has(i.id) || ((axisIncludeWatch||axisLowOnly) && (i.priority||axisTargetReached(i)))):source;
   const query=$('search').value.trim().toLowerCase(), filter=$('item-filter').value, sort=$('item-sort').value;
   const items=scope.filter(i=>(!timeline || !axisLowOnly || quotePosition(i).tone==='favorable')
     && [i.title,i.spec_text,i.shop,i.sku_id].join(' ').toLowerCase().includes(query)
     && (filter==='all'||recentChanges.get(i.id)?.some(change=>filter===changeDirection(change))
+      ||filter==='changed'&&recentChanges.has(i.id)
       ||filter==='watched'&&i.watch||filter==='stale'&&stale(i)||filter==='target'&&reachedTarget(i)));
   const latestChange=item=>recentChanges.get(item.id)?.at(-1)?.at||'';
   if(sort==='priority')items.sort((a,b)=>Number(reachedTarget(b))-Number(reachedTarget(a))
@@ -1148,7 +1206,7 @@ function renderItems() {
   $('item-result-count').textContent='显示 '+items.length+' / '+scope.length+' 件'+(orderPending?' · 淘宝顺序待采集':'');
   const eventCount=items.reduce((total,i)=>total+(i.timelineRecord?.count??recentChanges.get(i.id)?.length??0),0);
   $('change-summary').textContent=items.length+' 件商品 · '+eventCount+' 次变价';
-  $('net-heading').textContent=changeHours+' 小时净变化';
+  $('net-heading').textContent=periodNames[changeHours]+'净变化';
   if(!$('products').hidden)$('page-title').textContent=viewNames[itemView];
   const filterCount=Number(filter!=='all')+Number(sort!==defaultSort[itemView]);
   $('filter-count').hidden=!filterCount;
@@ -1168,8 +1226,6 @@ function renderItems() {
   $('platform-empty').hidden=!state.items.length||currentCart.length>0;
   $('platform-empty').querySelector('h2').textContent=platformNames[platform]+'暂无商品记录';
   $('focus-empty').hidden=!focus||scope.length>0||currentCart.length===0;
-  $('changes-empty').hidden=!changes||scope.length>0||currentCart.length===0;
-  $('changes-empty-title').textContent='最近 '+changeHours+' 小时未观察到变价。';
   const review=itemView==='review';
   $('buying-desk').hidden=!review||!currentCart.length;
   $('price-timeline').hidden=!timeline||!currentCart.length;
@@ -1181,7 +1237,7 @@ function renderItems() {
   if(timeline){renderPriceTimeline(items,recentChanges,long?.data,source);return;}
   for(const item of items)productRow(item,recentChanges.get(item.id)||[]);
   if(scope.length&&!items.length){
-    const row=el('tr'), cell=el('td','no-matches','没有符合筛选条件的商品。');
+    const row=el('tr'), cell=el('td','no-matches',filter==='changed'&&!query?'所选区间内未观察到变价。':'没有符合筛选条件的商品。');
     cell.colSpan=4;row.append(cell);tbody.append(row);
   }
   for(const node of tbody.querySelectorAll('.change-events'))node.scrollLeft=timelineScroll.get(node.dataset.itemId)||0;
@@ -1215,7 +1271,7 @@ function jobRecord(job){
   const labels={pending:'等待插件',running:'正在采集',completed:'采集结束',done:'采集结束',failed:'采集失败',expired:'任务过期',needs_login:'需要登录',verification_required:'需要人工验证',rate_limited:'网站提示过频',access_denied:'网站拒绝访问'};
   let data=job.result;
   if(typeof data==='string'){try{data=JSON.parse(data);}catch{data=null;}}
-  const label=data?.cancelled?'计划已取消':labels[data?.status]||labels[job.status]||job.status;
+  const label=data?.local_cancellation==='tab_closed'?'采集标签已关闭':data?.cancelled?'计划已取消':labels[data?.status]||labels[job.status]||job.status;
   const {row,body}=runRecord(runPlatformNames[job.platform]+' · '+label,runReasons[job.reason],job.created_at);
   if(data?.check)body.append(el('p',null,'检查 '+(data.checked||0)+' 件 · 未写入价格历史'));
   else if(typeof data?.accepted==='number'){
@@ -1330,11 +1386,12 @@ function renderReport(text){
 async function loadReport(){const requestedToken=token;const r=await api('reports/latest');if(token && token===requestedToken)renderReport(r.text);}
 function disconnect(message='已断开本页面连接'){
   closeTrend();
-  axisSelection=null;axisLowOnly=false;longWindows.clear();$('axis-list').replaceChildren();
+  axisSelection=null;axisLowOnly=false;axisIncludeWatch=false;longWindows.clear();$('axis-list').replaceChildren();
   token='';usingSession=false;state=null;++refreshVersion;sessionStorage.removeItem('cartwatch-token');
   browserStorage?.removeItem(savedSessionKey);
   thumbnailLoads.clear();visibleThumbnails.disconnect();expandedItems.clear();
   deskOrder=[];deskSelectedId=null;followDeskItem=null;deskMode='ready';deskLimit=8;deskOpened=false;
+  deskFromAxis=false;deskEntryFocus=false;
   $('desk-card').replaceChildren();$('desk-picks').replaceChildren();$('desk-empty').replaceChildren();
   $('workspace').hidden=true;$('pairing').hidden=false;$('connection').textContent=message;$('connection').classList.remove('online');
   $('workspace-nav').hidden=true;$('workspace-settings').hidden=true;
@@ -1371,8 +1428,9 @@ async function showHistory(item, row, button, hours){
   if(trendItem?.id===item.id){closeTrend(true);return;}
   closeTrend();
   trendItem=item;$('history-title').textContent=[item.title,item.spec_text||item.sku_id].filter(Boolean).join(' · ');
-  $('trend-range').value=String(hours);
-  $('trend-bucket').value='60';
+  const range=$('trend-range');
+  range.value=String(hours);
+  $('trend-bucket').value=range.selectedOptions[0].dataset.bucket;
   $('trend-custom').hidden=true;
   $('history-panel').querySelectorAll('details').forEach(details=>{details.open=false;});
   mountTrend(row);
@@ -1570,7 +1628,7 @@ document.querySelectorAll('[data-platform]').forEach(button=>button.addEventList
   platform=button.dataset.platform;
   try{browserStorage?.setItem('cartwatch-platform',platform);}catch{}
   closeTrend();axisSelection=null;++axisOpenVersion;
-  deskSelectedId=null;followDeskItem=null;deskOpened=false;deskLimit=8;
+  deskSelectedId=null;followDeskItem=null;deskOpened=false;deskLimit=8;deskEntryFocus=false;
   if(state){renderCounts();renderItems();}
 }));
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>selectItemView(button.dataset.view)));
@@ -1592,7 +1650,7 @@ function syncRangeControls(){
     period.classList.toggle('selected',selected);period.setAttribute('aria-pressed',String(selected));
   }
   const picker=$('axis-long-range');
-  picker.hidden=itemView!=='timeline';picker.value=changeHours>48?String(changeHours):'';
+  picker.hidden=!supportsLongPeriod(itemView);picker.value=changeHours>48?String(changeHours):'';
   picker.classList.toggle('selected',changeHours>48);
 }
 function choosePeriod(hours){
@@ -1601,7 +1659,7 @@ function choosePeriod(hours){
   if(itemView==='review')followDeskItem=deskSelectedId;
   changeHours=hours;
   if(hours<=48)shortPeriod=hours;
-  if(itemView==='timeline')axisPeriod=hours;
+  if(supportsLongPeriod(itemView))longViewPeriod=hours;
   syncRangeControls();
   if(state)renderItems();
   if(followWindow && trendItem && $('trend-range').value!==String(changeHours)){
@@ -1612,10 +1670,10 @@ function choosePeriod(hours){
 }
 changePeriods.forEach(button=>button.addEventListener('click',()=>choosePeriod(Number(button.dataset.changeHours))));
 $('axis-long-range').addEventListener('change',e=>choosePeriod(Number(e.target.value)||shortPeriod));
-document.querySelectorAll('#browse-items,.browse-all').forEach(button=>button.addEventListener('click',()=>{
+$('browse-items').addEventListener('click',()=>{
   selectItemView('all');
   $('search').focus();
-}));
+});
 document.addEventListener('click',event=>{
   for(const menu of document.querySelectorAll('.menu-wrap[open]'))if(!menu.contains(event.target))menu.open=false;
 });
@@ -1667,7 +1725,7 @@ function updateRunOverview(id, data, build){
   if(focused)node.querySelector('[data-resume-platform="'+focused+'"]')?.focus({preventScroll:true});
 }
 
-function platformStatus(platform, info, guard, hasIssueDetail){
+function platformStatus(platform, info, guard, freshnessMinutes, extensionId){
   const card=el('article','platform-card '+platform),heading=el('div','platform-top');
   const name=el('h3','platform-name',platformNames[platform]);
   heading.append(name,el('span','state-pill '+info.tone,info.label));card.append(heading);
@@ -1682,10 +1740,26 @@ function platformStatus(platform, info, guard, hasIssueDetail){
     +(scan.confirmed_unavailable==null?'':' · '+scan.confirmed_unavailable+' 行确认不可用')));
   else if(scan && ['partial','ok'].includes(scan.status))card.append(el('p','runs-coverage',
     (scan.coverage==='partial'?'部分覆盖':'覆盖范围待确认')+' · '+scan.accepted+' 条价格入库'));
-  if(!hasIssueDetail && !guard?.manual_hold && info.tone!=='good' && info.detail && info.detail!==guard?.reason)card.append(el('p','muted',info.detail));
+  if(!guard?.manual_hold && info.tone!=='good' && info.detail && info.detail!==guard?.reason)card.append(el('p','muted',info.detail));
+  if(info.stale_watched)card.append(el('p','runs-coverage',
+    info.stale_watched+' 条监控记录超过 '+freshnessMinutes+' 分钟未取得新价格。'));
+  const setupActions={login:'去确认登录',check:'去检查采集规则',review:'去核对采集样本'};
+  if(!guard?.manual_hold && setupActions[info.setup]){
+    if(/^[a-p]{32}$/.test(extensionId||'')){
+      const link=el('a','platform-setup-link',setupActions[info.setup]);
+      link.href='chrome-extension://'+extensionId+'/options.html#'+platform;
+      link.target='_blank';link.rel='noopener';
+      card.append(link);
+    }else card.append(el('p','muted','请打开 CartWatch 扩展的「插件设置」。'));
+  }
   if(guard?.manual_hold){
     const button=el('button','secondary','已人工处理，恢复此平台');button.type='button';button.dataset.resumePlatform=platform;
-    button.addEventListener('click',async()=>{button.disabled=true;try{await api('safety/'+platform+'/resume','POST',{});await refresh();toast('暂停已解除，异常退避与每日预算仍生效');}catch(e){toast(e.message);}finally{button.disabled=false;}});
+    button.addEventListener('click',async()=>{button.disabled=true;try{
+      await api('safety/'+platform+'/resume','POST',{});await refresh();
+      const current=state.health?.platforms?.[platform];
+      toast(current?.setup ? '暂停已解除。'+current.label+'，请按状态卡提示操作。'
+        : current?.accepted && current.enabled ? '暂停已解除，将按原排期自动采集。' : '暂停已解除。');
+    }catch(e){toast(e.message);}finally{button.disabled=false;}});
     card.append(button);
   }
   if(guard){
@@ -1710,14 +1784,14 @@ function renderOperations(){
   updateRunOverview('active-issues',issues,()=>issues.map(issue=>{
     const row=el('li');row.append(el('strong',null,issue.title),el('p',null,issue.detail));return row;
   }));
-  const guards=state.safety||{},platforms=health.platforms;
-  const platformData=Object.keys(runPlatformNames).filter(p=>platforms[p]).map(p=>
-    [p,platforms[p],guards[p],issues.some(issue=>[p+'_stale',p+'_acceptance'].includes(issue.key))]);
-  updateRunOverview('platform-cards',platformData.map(([p,info,guard,hasIssueDetail])=>
-    [p,info.tone,info.label,info.detail,info.enabled,info.next_scan_at,info.last_success,info.latest_scan,guard,hasIssueDetail]),()=>{
+  const guards=state.safety||{},platforms=health.platforms,freshnessMinutes=health.freshness_minutes;
+  const extensionId=health.extension?.extension_id;
+  const platformData=Object.keys(runPlatformNames).filter(p=>platforms[p]).map(p=>[p,platforms[p],guards[p]]);
+  updateRunOverview('platform-cards',platformData.map(([p,info,guard])=>
+    [p,info.tone,info.label,info.detail,info.setup,extensionId,info.enabled,info.next_scan_at,info.last_success,info.latest_scan,guard,info.stale_watched,freshnessMinutes]),()=>{
     const open=new Set([...$('platform-cards').querySelectorAll('.platform-card')].filter(card=>card.querySelector('details[open]')).map(card=>card.dataset.platformCard));
-    return platformData.map(([p,info,guard,hasIssueDetail])=>{
-      const card=platformStatus(p,info,guard,hasIssueDetail);card.dataset.platformCard=p;
+    return platformData.map(([p,info,guard])=>{
+      const card=platformStatus(p,info,guard,freshnessMinutes,extensionId);card.dataset.platformCard=p;
       if(guard)card.querySelector('details').open=open.has(p);
       return card;
     });
@@ -1731,8 +1805,10 @@ function renderOperations(){
     return card;
   }));
   const collectionIssues=issues.filter(i=>!['report_failed','backup_failed'].includes(i.key));
+  const notice=$('collection-health');
+  notice.textContent=state.extension_last_seen?'':'插件尚未连接，请先完成浏览器配对。';
+  notice.hidden=Boolean(state.extension_last_seen);
   if(collectionIssues.length){
-    const notice=$('collection-health');
     const link=el('button','quiet alert-link','查看运行与告警');
     link.addEventListener('click',()=>document.querySelector('[data-tab="runs"]').click());
     notice.hidden=false;

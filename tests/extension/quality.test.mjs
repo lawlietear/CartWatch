@@ -15,13 +15,15 @@ test("rule fingerprints are canonical, scoped and include identity and region",a
  assert.equal(await acceptanceKey({...cfg,selectors:{...cfg.selectors,taobao:{rows:[".other"]}}},"jd"),key);
  for(const change of [{accountKey:"other"},{regionKey:"shanghai"},{token:"b".repeat(43)},{baseUrl:"http://127.0.0.1:9999"},{selectors:{jd:{price:[".different"]},taobao:{}}}])assert.notEqual(await acceptanceKey({...cfg,...change},"jd"),key);
 });
-test("the JD batch fix preserves the accepted price rules for each platform", async () => {
+test("the JD flash-sale label invalidates just the old JD acceptance", async () => {
  const previous = {taobao: "0be2ce9fe2d98f4ff459aef4ada6c0558525976d821ed101b5cc8be43d0f4d33",
-   jd: "f9e567477a3c269018a3dd09bdb23829fa500efe4ccab8cef669fb91cdeb3649"};
+   jd: "ed257020836058250c33eb7fbd87c14ebb50788e7108cb3501dd1920100ab875"};
  for (const [platform, rules] of Object.entries(previous)) {
    const legacy = createHash("sha256").update(JSON.stringify({account: cfg.accountKey, platform, region: cfg.regionKey,
      rules, selectors: cfg.selectors[platform], service: cfg.baseUrl, token: cfg.token})).digest("hex");
-   assert.equal(await acceptanceKey(cfg, platform), legacy);
+   const key = await acceptanceKey(cfg, platform);
+   if (platform === "jd") assert.notEqual(key, legacy);
+   else assert.equal(key, legacy);
  }
 });
 test("two consistent observations accept even a very large real discount",()=>{

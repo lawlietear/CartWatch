@@ -271,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
                     store.cancel_pending_scheduled(disabled)
                     store.heartbeat(worker, {"protocol": body.get("protocol"),
                                              "approved_platforms": body.get("platforms"),
+                                             "platform_setup": body.get("platform_setup"),
+                                             "extension_id": body.get("extension_id"),
                                              "ruleset_digest": body.get("ruleset_digest")} if body.get("protocol") == 3 else {})
                     from datetime import datetime, timezone
                     # Old extensions must be reloaded; they cannot silently
@@ -279,7 +281,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"job": None, "upgrade_required": True,
                                            "message": "请重新加载0.3.0或更高版本插件，并完成采集检查"})
                     return self._json({"job": store.claim_job(worker, body.get("platforms", []), body.get("check_job_id")),
-                                       "server_time": datetime.now(timezone.utc).isoformat(), "protocol": 3, "job_diagnostics": True})
+                                       "server_time": datetime.now(timezone.utc).isoformat(), "protocol": 3,
+                                       "job_diagnostics": True, "tab_close_cancellation": True})
                 match = re.fullmatch(r"/api/v1/jobs/([\w-]+)/diagnostics", path)
                 if match:
                     if set(body) != {"worker_id", "sample"} or not isinstance(body["sample"], dict):
@@ -296,7 +299,6 @@ class Handler(BaseHTTPRequestHandler):
                 if match:
                     if match.group(2) == "resume":
                         result = store.resume_platform(match.group(1))
-                        self.server.scheduler.reset_scans(match.group(1))
                         return self._json(result)
                     return self._json(store.safety_signal(match.group(1), body.get("job_id"), body.get("event_id"),
                                                           body.get("status"), body.get("retry_after_seconds", 0)))

@@ -28,7 +28,7 @@
         || /姓名|收[货件]|地址|手机|电话|验证码|账号|订单号|身份证|微信|银行卡|\d(?:[\s-]*\d){5,}/.test(normalized)) return "[已脱敏]";
     const plain = normalized.replace(/(?:88VIP|VIP|PLUS|CNY|RMB|APP)/gi, "");
     const priceWording = /价|券|补贴|国补|到手|实付|应付|立减|直降|优惠|会员|定金|尾款|分期|预售|满减|预估|预计|红包|金币|折|活动|促销|秒杀|拼团|降|省|领取/;
-    if (PRICE_LABEL_WORDS.test(normalized)
+    if (normalized === "Lv1会员到手价" || PRICE_LABEL_WORDS.test(normalized)
         || (priceWording.test(normalized) && /^[\p{Script=Han}\d .:%+¥￥()·/\-]+$/u.test(plain))) return value;
     return "[已脱敏]";
   }

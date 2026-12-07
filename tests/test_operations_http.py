@@ -35,12 +35,44 @@ class OperationsHTTP(unittest.TestCase):
         self.assertTrue(data['health']['platforms']['jd']['accepted'])
         self.assertFalse(data['health']['platforms']['taobao']['accepted'])
         self.assertNotIn(self.cfg.get()['token'],json.dumps(data))
+        self.assertEqual(data['health']['platforms']['taobao']['label'],'等待插件启用')
+        extension_id = 'a' * 32
+        for setup, label in [('login','需要确认登录'), ('check','需要验收采集规则'), ('review','需要核对采集样本')]:
+            worker = {'worker_id':'health','protocol':3,'platforms':['taobao'],
+                      'platform_setup':{'jd':setup},'extension_id':extension_id}
+            self.assertEqual(self.request('/api/v1/jobs/claim','POST',worker)[0],200)
+            health = self.request('/api/v1/state')[1]['health']
+            self.assertEqual(health['extension']['extension_id'],extension_id)
+            self.assertEqual((health['platforms']['jd']['setup'],health['platforms']['jd']['label']),(setup,label))
 
     def test_hourly_freshness_api(self):
         self.roundtrip(snapshot());self.cfg.update({'scan_interval_minutes':60})
         status,data,_=self.request('/api/v1/state')
         self.assertEqual(data['health']['freshness_minutes'],95)
         self.assertEqual(data['items'][0]['stale_after_minutes'],95)
+
+    def test_jd_verification_hold_survives_partial_result_and_duplicate_delivery(self):
+        task=self.request('/api/v1/scan','POST',{'platform':'jd'})[1]['job']
+        worker='verification-fixture'
+        claimed=self.request('/api/v1/jobs/claim','POST',{'worker_id':worker,'protocol':3,'platforms':['jd']})[1]['job']
+        self.assertEqual(task['id'],claimed['id'])
+        partial=snapshot()
+        row=partial['items'][0]
+        partial.update(status='partial',coverage='partial',expected_count=216,
+                       items=[{**row,'product_id':str(n),'sku_id':str(n),'url':f'https://item.jd.com/{n}.html'}
+                              for n in range(100001,100026)])
+        signal={'job_id':task['id'],'event_id':partial['run_id'],'worker_id':worker,'status':'verification_required'}
+        self.assertEqual(self.request('/api/v1/safety/jd/signal','POST',signal)[0],200)
+        for _ in range(2):
+            status,data,_=self.request('/api/v1/jobs/'+task['id']+'/result','POST',partial)
+            self.assertEqual((status,data['coverage'],data['accepted']),(200,'partial',25))
+        items=self.store.list_items()
+        self.assertEqual(len(items),25)
+        self.assertTrue(all(len(self.store.history(item['id']))==1 for item in items))
+        self.assertTrue(self.store.safety_status()['jd']['manual_hold'])
+        self.assertEqual(self.request('/api/v1/scan','POST',{'platform':'jd'})[0],429)
+        self.assertEqual(self.request('/api/v1/safety/jd/resume','POST',{})[0],200)
+        self.assertFalse(self.store.safety_status()['jd']['manual_hold'])
 
     def test_backup_request_produces_verified_archive(self):
         status,data,_=self.request('/api/v1/backups/run','POST',{})

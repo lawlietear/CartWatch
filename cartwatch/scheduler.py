@@ -196,12 +196,9 @@ class Scheduler:
             self.state.pop("scheduler_error", None)
             self.save()
 
-    def reset_scans(self, platform=None):
+    def reset_scans(self):
         with self.state_lock:
-            if platform is None:
-                self.state["next_scans"] = {}
-            else:
-                self.state.setdefault("next_scans", {}).pop(platform, None)
+            self.state["next_scans"] = {}
             self.save()
 
     def request_report(self) -> bool:

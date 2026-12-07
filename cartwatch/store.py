@@ -30,6 +30,8 @@ JD_PRICE_LABELS = {
     "jd_newcomer_estimate": "新人到手价", "jd_subsidy_estimate": "补贴到手价",
     "jd_claimed_subsidy_estimate": "补贴领后价",
     "jd_subsidized_display": "补贴价", "jd_member_estimate": "会员到手价",
+    "jd_lv1_member_estimate": "Lv1会员到手价",
+    "jd_flash_sale_display": "秒杀价",
     "jd_bundle_display": "套装价", "jd_bundle_estimate": "套装到手价",
 }
 MAX_FEN = 10_000_000_000
@@ -325,9 +327,9 @@ def _prepare_snapshot(snapshot: Any, now: datetime) -> dict:
     if not isinstance(raw_items, list) or len(raw_items) > MAX_ITEMS:
         raise ValueError("items: expected a list of at most 1000 products")
     local_cancellation = snapshot.get("local_cancellation")
-    if "local_cancellation" in snapshot and (local_cancellation != "acceptance_changed"
+    if "local_cancellation" in snapshot and (local_cancellation not in ("acceptance_changed", "tab_closed")
             or status != "failed" or coverage != "unknown" or raw_items or expected is not None):
-        raise ValueError("local_cancellation: expected a local acceptance change without a price result")
+        raise ValueError("local_cancellation: expected a known local cancellation without a price result")
     rows_by_id = {}
     row_counts = {}
     conflicting_ids = set()
@@ -933,10 +935,13 @@ class Store:
             if conn.execute("SELECT 1 FROM jobs WHERE result_run_id=? AND id<>? LIMIT 1", (prepared["run_id"], job_id)).fetchone():
                 raise ValueError("run_id already completed another job; a new job requires a new observation")
             if prepared["local_cancellation"]:
+                cancellation = prepared["local_cancellation"]
+                fallback = "本轮采集标签已关闭" if cancellation == "tab_closed" else "本轮因采集验收变化取消"
                 result = {"run_id": prepared["run_id"], "duplicate": False, "cancelled": True,
+                          "local_cancellation": cancellation,
                           "snapshot_hash": prepared["snapshot_hash"], "accepted": 0, "rejected": 0,
                           "alerts_created": 0, "status": "failed", "coverage": "unknown",
-                          "errors": prepared["errors"], "message": prepared["errors"][0] if prepared["errors"] else "本轮因采集验收变化取消"}
+                          "errors": prepared["errors"], "message": prepared["errors"][0] if prepared["errors"] else fallback}
             elif row["reason"] == "check":
                 # Checks exercise the same validators without creating price history or alerts.
                 if len(prepared["rows"]) > 10:
@@ -1174,6 +1179,13 @@ class Store:
                 if not isinstance(approved, list) or len(approved) > 2 or any(p not in PLATFORMS for p in approved):
                     raise ValueError("平台验收状态无效")
                 clean["approved_platforms"] = sorted(set(approved))
+            setup = info.get("platform_setup")
+            if isinstance(setup, dict):
+                clean["platform_setup"] = {p: setup[p] for p in PLATFORMS
+                                           if setup.get(p) in ("login", "check", "review") and p not in (approved or [])}
+            extension_id = info.get("extension_id")
+            if isinstance(extension_id, str) and re.fullmatch("[a-p]{32}", extension_id):
+                clean["extension_id"] = extension_id
             if type(info.get("protocol")) is int:
                 clean["protocol"] = info["protocol"]
             digest = info.get("ruleset_digest")

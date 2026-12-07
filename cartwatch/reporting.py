@@ -42,7 +42,8 @@ def _context_text(value: Any) -> str:
              "jd_plus_estimate": "PLUS 到手预估价", "jd_government_estimate": "政府补贴预估价",
              "jd_newcomer_estimate": "新人到手预估价", "jd_subsidy_estimate": "补贴到手预估价",
              "jd_claimed_subsidy_estimate": "领取补贴后预估价", "jd_subsidized_display": "补贴展示价",
-             "jd_member_estimate": "会员到手预估价", "jd_bundle_display": "套装展示价",
+             "jd_member_estimate": "会员到手预估价", "jd_lv1_member_estimate": "Lv1 会员到手预估价",
+             "jd_flash_sale_display": "秒杀价", "jd_bundle_display": "套装展示价",
              "jd_bundle_estimate": "套装到手预估价"}
     return f"{_text(value.get('quantity', '—'))} 件 / {_text(value.get('region_key', '—'))} / {kinds.get(value.get('price_kind'), _text(value.get('price_kind', '—')))}"
 

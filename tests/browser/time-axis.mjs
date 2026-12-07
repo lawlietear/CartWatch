@@ -15,7 +15,8 @@ let playwright;
 try {playwright=require('playwright');}
 catch {playwright=require(path.join(process.env.CODEX_PRIMARY_RUNTIME_NODE_MODULES||'', 'playwright'));}
 const projectRoot=fileURLToPath(new URL('../../',import.meta.url));
-const baselineRoot=path.resolve(process.env.CARTWATCH_BASELINE_ROOT||path.join(projectRoot,'../CartWatch_v0.4.0/temp/taobao-acceptance/releases/cartwatch-20261201-204832'));
+const baselineMode=process.argv.includes('--baseline');
+if(baselineMode)assert.ok(process.env.CARTWATCH_BASELINE_ROOT,'Set CARTWATCH_BASELINE_ROOT to a baseline source checkout.');
 const qaRoot=path.join(projectRoot,'temp/quote-qa');
 const runLongRange=process.argv.includes('--long-range');
 mkdirSync(qaRoot,{recursive:true});
@@ -88,6 +89,7 @@ ids['single']=series(30017,1012,'单次采样的蓝牙耳机','雾灰 / 标准�
 ids['stale']=series(30018,1013,'陈旧采样的便携音箱','深蓝 / 迷你版',[(12,8800)],image='headphones.jpg')
 ids['coupon']=series(30019,1014,'券后预估价的滤杯','透明 / 一人份',[(20,12000),(1,11000)],price_kind='coupon_estimate',image='coffee.jpg')
 if os.environ.get('CARTWATCH_LONG_RANGE')=='1':
+    add(30005,901,'无事件且未标记的保温杯','海盐蓝 / 500毫升',10900,72,image='bottle.jpg')
     ids['longRange']=series(30020,1015,'跨年趋势的便携相机','石墨灰 / 标准套装',
         [(8500,30000),(4200,28000),(2150,26000),(700,24000),(320,22000),(160,20000),
          (48,18000),(24,16000),(1,14000)],image='headphones.jpg')
@@ -101,7 +103,7 @@ if 'longRange' in ids:
 extra=[
  (30006,1001,'涨价的手冲咖啡壶组合','滤杯+分享壶 / 玻璃',[(18,8800),(1,9900)],'coffee.jpg'),
  (30007,1002,'连续降价的复古机械键盘','米白绿 / 108键',[(20,12900),(12,11900),(1,10900)],'keyboard.jpg'),
- (30008,1003,'涨后回落的保温杯','砂岩白 / 600毫升',[(22,17900),(10,14900),(1,15900)],'bottle.jpg'),
+ (30008,1003,'涨后回落的保温杯','砂岩白 / 600毫升',[(36,12900),(22,17900),(10,14900),(1,15900)],'bottle.jpg'),
  (30009,1004,'价格波动的头戴耳机','樱花粉 / 标准版',[(19,20900),(8,21900),(1,19900)],'headphones.jpg'),
  (30010,1005,'精选咖啡滤杯','透明 / 一人份',[(16,6200),(1,5900)],'coffee.jpg'),
  (30011,1006,'复古机械键盘','米白绿 / 薄款',[(15,39900),(1,35900)],'keyboard.jpg'),
@@ -119,6 +121,7 @@ for product,sku,title,spec,samples,image in extra:
     key='extra-'+str(product)
     ids[key]=series(product,sku,title,spec,samples,image=image)
     products[ids[key]]=str(product)
+store.update_item(ids['extra-30008'],{'priority':True})
 latest_items=[]
 for item in store.list_items(60):
     if item['id']==ids['stale']:
@@ -168,7 +171,7 @@ tmp.cleanup()
 
 const pythonCommand=process.env.CARTWATCH_PYTHON||'mise';
 const pythonArgs=process.env.CARTWATCH_PYTHON?['-u','-c',fixture]:['exec','python@3.12.15','--','python','-u','-c',fixture];
-const serviceRoot=process.argv.includes('--baseline')?baselineRoot:projectRoot;
+const serviceRoot=baselineMode?path.resolve(process.env.CARTWATCH_BASELINE_ROOT):projectRoot;
 const label=process.argv.includes('--baseline')?'baseline':'timeline';
 const outputDir=path.join(qaRoot,label);mkdirSync(outputDir,{recursive:true});
 const service=spawn(pythonCommand,pythonArgs,{cwd:serviceRoot,
@@ -245,6 +248,12 @@ try {
     assert.equal(await timelineTab.getAttribute('aria-pressed'),'true','timeline is the default view');
     const timeline=page.locator('#price-timeline');await timeline.waitFor({state:'visible'});
     const rows=timeline.locator('.axis-row[data-item-id]');
+    const includeWatch=page.locator('#axis-include-watch');
+    assert.equal(await includeWatch.getAttribute('aria-pressed'),'false');
+    for(const id of [ids.starred,ids.same,ids.single,ids.stale]){
+      assert.equal(await timeline.locator(`.axis-row[data-item-id="${id}"]`).count(),0,'unchanged watch rows are opt-in');
+    }
+    await includeWatch.click();
     await page.waitForFunction(expected=>document.querySelectorAll('#price-timeline .axis-row[data-item-id]').length>=expected,19+Number(runLongRange));
     await page.waitForFunction(()=>document.querySelectorAll('#price-timeline .product-thumbnail img').length>=5);
     const idsShown=await rows.evaluateAll(nodes=>nodes.map(node=>node.dataset.itemId));
@@ -269,16 +278,24 @@ try {
     const targetQuote=timeline.locator(`.axis-row[data-item-id="${ids.target}"] .axis-quote`);
     assert.match(await targetQuote.locator('.axis-assessment').innerText(),/已达目标价/);
     assert.match(await targetQuote.locator('.axis-amount').innerText(),/280/);
+    assert.equal(await targetQuote.locator('.range-low-amount').innerText(),'¥280.00');
     assert.equal(standard.price_windows['24'].low_fen,12900);
     assert.match(await standardRow.locator('.axis-quote .axis-assessment').innerText(),/区间最低/);
     const lowDiffRow=timeline.locator(`.axis-row[data-item-id="${ids['extra-30008']}"]`);
-    assert.match(await lowDiffRow.locator('.axis-quote .axis-assessment').innerText(),/距低点/);
-    assert.match(await lowDiffRow.locator('.axis-quote .axis-assessment').innerText(),/10/);
+    async function expectLow(row, label, low, gap){
+      const strip=row.locator('.range-low');
+      assert.equal(await strip.locator('.range-low-label').innerText(),label);
+      assert.equal(await strip.locator('.range-low-amount').innerText(),low);
+      if(gap)assert.equal(await strip.locator('.range-low-gap').innerText(),gap);
+      else assert.equal(await strip.locator('.range-low-gap').count(),0);
+    }
+    await expectLow(lowDiffRow,'24h 最低','¥149.00','高 ¥10.00');
     assert.match(await timeline.locator(`.axis-row[data-item-id="${ids.same}"] .axis-quote .axis-assessment`).innerText(),/期间同价/);
     assert.match(await timeline.locator(`.axis-row[data-item-id="${ids.single}"] .axis-quote .axis-assessment`).innerText(),/仅一次采样/);
     assert.equal(await timeline.locator(`.axis-row[data-item-id="${ids.single}"] .axis-track .trace-single`).count(),1,
       'a lone real observation is rendered as a point rather than an invented line');
     assert.match(await timeline.locator(`.axis-row[data-item-id="${ids.stale}"] .axis-quote .axis-assessment`).innerText(),/本轮缺价/);
+    await expectLow(timeline.locator(`.axis-row[data-item-id="${ids.stale}"]`),'24h 最低','¥88.00');
     const couponRow=timeline.locator(`.axis-row[data-item-id="${ids.coupon}"]`);
     assert.match(await couponRow.locator('.axis-quote').innerText(),/¥110\.00/);
     assert.match(await couponRow.locator('.axis-quote').innerText(),/券后预估价/);
@@ -308,6 +325,7 @@ try {
     const hours24=page.locator('[data-change-hours="24"]');
     const hours48=page.locator('[data-change-hours="48"]');
     await hours48.click();assert.equal(await hours48.getAttribute('aria-pressed'),'true');
+    await expectLow(lowDiffRow,'48h 最低','¥129.00','高 ¥30.00');
     assert.ok(await rows.count()>=19,'48-hour switch retains eligible rows');
     assert.equal(standard.price_windows['48'].sample_count,6,'48-hour view is backed by six actual samples');
     assert.equal(await standardRow.locator('.axis-track .axis-spark polyline').count(),3,'48-hour chart restarts after both long gaps');
@@ -344,20 +362,38 @@ try {
     assert.equal(await standardRow.locator('.axis-track .trace-single').count(),0);
     pass('24/48 小时筛选可以往返切换');
 
-    for(const view of ['review','focus','all','changes']){
+    const risingRow=timeline.locator(`.axis-row[data-item-id="${ids['extra-30006']}"]`);
+    await risingRow.locator('.axis-name').click();
+    await risingRow.getByRole('button',{name:'在核价单查看'}).click();
+    assert.equal(await page.locator('#desk-card').getAttribute('data-item-id'),ids['extra-30006']);
+    assert.equal(await page.locator('[data-desk-mode="observe"]').getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('[data-platform="all"]').getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'返回时间轴'}).click();
+    assert.equal(await risingRow.locator('.axis-detail').isVisible(),true);
+    await risingRow.locator('.axis-close').click();
+
+    for(const view of ['review','focus','all']){
       const tab=page.locator(`[data-view="${view}"]`);await tab.click();
       assert.equal(await tab.getAttribute('aria-pressed'),'true',`${view} view is selectable`);
+      if(view==='review')continue;
+      const row=page.locator(`#items > .item-row[data-item-id="${ids['extra-30008']}"]`);
+      await expectLow(row,'24h 最低','¥149.00','高 ¥10.00');
     }
-    await page.locator('[data-view="changes"]').click();
+    pass('时间轴、重点关注和全部商品统一显示最低价与价差，24 和 48 小时使用各自的采样低点');
+    await page.locator('#item-filters summary').click();
+    await page.locator('#item-filter').selectOption('changed');
+    await page.locator('#item-filters summary').click();
+    assert.equal(await page.locator(`#items > .item-row[data-item-id="${ids.same}"]`).count(),0);
     await page.waitForFunction(()=>document.querySelectorAll('#items > tr.item-row').length>0);
     const legacyRow=page.locator('#items > tr.item-row').filter({hasText:'降价的耳机'}).first();
     await legacyRow.locator('.record-toggle').click();
     const legacyDetail=legacyRow.locator('xpath=following-sibling::tr[1]');await legacyDetail.waitFor({state:'visible'});
     await legacyDetail.locator('.history-button').click();await page.locator('#history-panel').waitFor({state:'visible'});
     await page.locator('#close-history').click();
-    pass('旧核价单、重点、全部、变价视图与价格趋势仍可操作');
+    pass('全部商品可筛区间内变价，筛选后仍可打开单品历史');
 
     await page.locator('[data-view="timeline"]').click();
+    assert.equal(await page.locator('#item-filter').inputValue(),'all');
     const detailOpen=standardRow.locator('#axis-detail');
     if(!(await detailOpen.isVisible()))await standardRow.locator('.axis-name').click();
     await detailOpen.waitFor({state:'visible'});
@@ -463,6 +499,18 @@ try {
       await longDetail.locator('.axis-stepper button').filter({hasText:'上次变价'}).press('Enter');
       assert.notEqual(await longDetail.locator('.axis-stepper span').innerText(),finalPosition,
         'long-period detail can step through older actual events');
+      const selectedPosition=await longDetail.locator('.axis-stepper span').innerText();
+      await longDetail.getByRole('button',{name:'在核价单查看'}).press('Enter');
+      const deskCard=page.locator(`#desk-card[data-item-id="${longRangeId}"]`);
+      await deskCard.waitFor({state:'visible'});
+      assert.equal(await picker.inputValue(),'168','review retains the timeline window');
+      assert.match(await deskCard.locator('.ruler-head').innerText(),/近一周/);
+      assert.equal(await page.evaluate(()=>document.activeElement.id),'desk-title');
+      await page.getByRole('button',{name:'返回时间轴'}).click();
+      await longDetail.waitFor({state:'visible'});
+      assert.equal(await picker.inputValue(),'168');
+      assert.equal(await longDetail.locator('.axis-stepper span').innerText(),selectedPosition);
+      pass('时间轴可携带商品和周期打开核价单，返回后恢复选中的变价');
       await longDetail.locator('.axis-close').click();
       await page.locator('[data-change-hours="24"]').click();
       assert.equal(await picker.inputValue(),'','short-range control restores the 24-hour window');
@@ -470,6 +518,66 @@ try {
       assert.equal(await standardRow.locator('.axis-track .axis-spark polyline').count(),2,
         'returning to 24 hours restores short-range trace data');
       pass('周/月/季/年时间轴取数与样本一致；悬停/逐条明细、竞态切换和短周期返回通过');
+
+      await page.locator('[data-view="all"]').click();
+      await picker.waitFor({state:'visible'});
+      const rows=page.locator('#items > .item-row');
+      const olderRow=rows.filter({hasText:'无事件且未标记的保温杯'});
+      assert.equal(await olderRow.locator('.record-count').innerText(),'采样详情');
+      await page.locator('#item-filters summary').click();
+      await page.locator('#item-sort').selectOption('changed');
+      await page.locator('#item-filters summary').click();
+      const labels={'168':'近一周','336':'近两周','720':'近一月','2160':'近一季','4320':'近半年','8760':'近一年'};
+      for(const [hours,record] of expectedRanges){
+        await picker.selectOption(hours);
+        const label=labels[hours]+'净变化';
+        await page.getByRole('columnheader',{name:label,exact:true}).waitFor();
+        const camera=rows.locator(`xpath=self::tr[@data-item-id="${longRangeId}"]`);
+        const yen=fen=>'¥'+(fen/100).toFixed(2);
+        await expectLow(camera,labels[hours]+' 最低',yen(record.window.low_fen));
+        assert.equal(await camera.locator('.reference-price').innerText(),yen(record.window.reference_fen)+' → '+yen(record.window.last_fen));
+        assert.equal(await camera.locator('.record-count').innerText(),record.count+' 次变价');
+        assert.equal(await camera.locator('.net-cell').getAttribute('data-label'),label);
+        assert.equal(await olderRow.locator('.record-count').innerText(),'1 次变价');
+        assert.equal(await olderRow.locator('.reference-price').innerText(),'¥109.00 → ¥99.00');
+        assert.equal(await rows.first().getAttribute('data-item-id'),longRangeId);
+        const idsByOrder=await rows.evaluateAll(nodes=>nodes.map(node=>node.dataset.itemId));
+        assert.ok(idsByOrder.indexOf(ids.flat)<idsByOrder.indexOf(ids.starred),'a change outside 48 hours sorts ahead of unchanging products');
+      }
+      await olderRow.locator('.record-toggle').click();
+      const olderDetail=page.locator('#detail-'+ids.flat);
+      await olderDetail.locator('.event-point').waitFor();
+      await olderDetail.locator('.history-button').click();
+      assert.equal(await page.locator('#trend-range').inputValue(),'8760');
+      assert.equal(await page.locator('#trend-bucket').inputValue(),'10080');
+      await page.locator('#chart svg').waitFor();
+      await page.locator('#close-history').click();
+      const allSummary=await page.locator('#change-summary').textContent();
+      const annual=await api('timeline?hours=8760');
+      assert.equal(allSummary,`${initial.length} 件商品 · ${Object.values(annual.items).reduce((sum,record)=>sum+record.count,0)} 次变价`);
+      await page.locator('#item-filters summary').click();
+      await page.locator('#item-filter').selectOption('changed');
+      await page.locator('#item-filters summary').click();
+      assert.equal(await olderRow.isVisible(),true,'annual change survives the all-items filter');
+      await page.locator('[data-change-hours="24"]').click();
+      assert.equal(await olderRow.count(),0,'older changes do not match the 24-hour filter');
+      await picker.selectOption('8760');
+      await olderRow.waitFor();
+      await page.locator('#item-filters summary').click();
+      await page.locator('#item-filter').selectOption('all');
+      await page.locator('#item-filters summary').click();
+      for(const width of [360,390]){
+        await page.setViewportSize({width,height:844});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert.equal(await picker.isVisible(),true);
+      }
+      await page.setViewportSize({width:1440,height:900});
+      await page.locator('[data-view="timeline"]').click();
+      assert.equal(await picker.inputValue(),'8760');
+      await page.locator('[data-change-hours="24"]').click();
+      await page.locator('[data-view="all"]').click();
+      assert.equal(await olderRow.locator('.record-count').innerText(),'采样详情');
+      pass('全部商品六个长周期更新净变化、次数、总计与最近变价排序，桌面及窄屏可用');
     }
 
     await page.locator('[data-view="timeline"]').click();
@@ -514,7 +622,10 @@ try {
       assert.ok(overflow.document<=width&&overflow.body<=width,`${width}px overflow: ${JSON.stringify(overflow)}`);
       assert.equal(await lowDiffRow.locator('.axis-track').isVisible(),true,`${width}px collapsed row keeps its small chart visible`);
       assert.equal(await lowDiffRow.locator('.axis-quote .axis-amount').isVisible(),true,`${width}px collapsed row keeps the current quote visible`);
-      assert.match(await lowDiffRow.locator('.axis-quote').innerText(),/距低点/);
+      await expectLow(lowDiffRow,'24h 最低','¥149.00','高 ¥10.00');
+      const stripBelowQuote=await lowDiffRow.evaluate(row=>
+        row.querySelector('.range-low').getBoundingClientRect().top>=row.querySelector('.axis-quote-line').getBoundingClientRect().bottom);
+      assert.equal(stripBelowQuote,true,`${width}px keeps the lowest price below the current quote`);
       await lowDiffRow.locator('.axis-track').click();
       await lowDiffRow.locator('.axis-detail').waitFor({state:'visible'});
       await lowDiffRow.locator('.axis-close').click();

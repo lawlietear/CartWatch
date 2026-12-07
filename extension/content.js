@@ -21,7 +21,7 @@
     return [...usable, page];
   }
   async function deliver(job) {
-    try { await chrome.runtime.sendMessage({type: "CW_RESULT", jobId: job.jobId, runId: job.runId, payload: job.payload}); }
+    try { await chrome.runtime.sendMessage({type: "CW_RESULT", jobId: job.jobId, runId: job.runId, pageEpoch: performance.timeOrigin, payload: job.payload}); }
     catch { /* Service worker suspension: CW_COLLECT with the same run id resends the cached result. */ }
   }
   async function collect(job) {
@@ -65,6 +65,7 @@
         return result;
       }
       let root = null, waitingForMoreRows = false;
+      let couponSince = null;
       let previousSignature = "";
       let lastCheckpoint = null;
       let lastDiagnostic = "";
@@ -113,15 +114,25 @@
         const roots = visitedRoots.size > 1 ? `，扫描过 ${visitedRoots.size} 个滚动区域` : "";
         return `${displayed}单次观察最多匹配 ${maxObservedRows} 行${unavailable}，累计读到 ${seenProducts.size} 个不同商品编号，本轮核验通过 ${items.size} 行${roots}`;
       }
-      function partialAtDeadline() {
+      function partialSnapshot(note) {
         const verified = [...items.values()].map(item => {
           const position = cartOrder.get(parser.identity(item));
           return position === undefined ? item : {...item, cart_position: position};
         });
-        const reason = verified.length ? "定时采集到达收尾时间，保留本轮已通过双帧核验的价格"
-          : "定时采集到达收尾时间，本轮未取得通过双帧核验的价格";
         return {status: verified.length ? "partial" : "failed", coverage: "unknown", expected_count: expectedCount,
-          items: verified, errors: [reason, coverageNote(), ...errors].slice(0, 100), unrecognized_rows: unrecognizedRows};
+          items: verified, errors: [note, coverageNote(), ...errors].filter(Boolean).slice(0, 100), unrecognized_rows: unrecognizedRows};
+      }
+      function couponBlocksScan() {
+        if (!fullJdScan) return false;
+        const visibleCoupon = [...document.querySelectorAll('dialog:modal,[aria-modal="true"]')].some(dialog => {
+          const heading = dialog.getAttribute("aria-label") || dialog.querySelector('h1,h2,h3,[role="heading"]')?.textContent || "";
+          return /优惠券|领券中心|领取优惠/.test(heading) && parser.visible(dialog);
+        });
+        couponSince = visibleCoupon ? (couponSince ?? Date.now()) : null;
+        return visibleCoupon;
+      }
+      function couponResult() {
+        return {...partialSnapshot("优惠券弹窗遮挡购物车，无法继续核验后续商品"), interruption: "coupon_dialog"};
       }
       if (job.earlyFinish) {
         job.finishEarly = () => {
@@ -129,7 +140,9 @@
           const state = parser.pageState(document, adapter);
           return state ? {status: state, coverage: "unknown", expected_count: null, items: [],
             errors: ["收尾时页面提示登录、验证或限频，已停止"]} : {
-            ...partialAtDeadline(), diagnostics, ...(items.size && availabilityAudit ? {availability_audit: availabilityAudit} : {}),
+            ...(couponBlocksScan() ? couponResult() : partialSnapshot(items.size
+              ? "采集到达收尾时间，保留本轮已通过双帧核验的价格" : "采集到达收尾时间，本轮未取得通过双帧核验的价格")),
+            noRowsObserved: maxObservedRows === 0 && !loadingAtEnd, diagnostics, ...(items.size && availabilityAudit ? {availability_audit: availabilityAudit} : {}),
           };
         };
       }
@@ -150,6 +163,12 @@
           job.payload = {status: result.state, coverage: "unknown", expected_count: null, items: [],
             errors: [result.state === "needs_login" ? "请在当前保留标签登录后手动恢复" : result.state === "rate_limited" ? "页面提示访问过频，已停止采集" : "页面要求人工验证，请处理后手动恢复"]};
           await deliver(job); return;
+        }
+        if (couponBlocksScan()) {
+          if (Date.now() - couponSince >= 8000) {
+            job.payload = couponResult(); await deliver(job); return;
+          }
+          continue;
         }
         // A loading placeholder is not an empty cart or a stable price sample.
         if (result.loading) {
@@ -175,7 +194,7 @@
             errors: ["核验期间页面要求登录、验证或限频，已停止"]};
           await deliver(job); return;
         }
-        if (result.loading || (availableRoots()[0] || root) !== root) { stableEnd = 0; empty = false; continue; }
+        if (couponBlocksScan() || result.loading || (availableRoots()[0] || root) !== root) { stableEnd = 0; empty = false; continue; }
         sawRows ||= first.rows > 0 || result.rows > 0;
         if (auditCoverage && displayedTotal === null) displayedTotal = firstTotal ?? (fullTaobaoScan ? parser.taobaoCartBadge(document) : null);
         let secondAvailability;
@@ -284,11 +303,11 @@
           }
         }
         if (job.earlyFinish && (items.size || unrecognizedRows || lastCheckpoint !== null)) {
-          const checkpoint = partialAtDeadline();
+          const checkpoint = partialSnapshot();
           const signature = JSON.stringify([checkpoint.items, checkpoint.unrecognized_rows]);
           if (signature !== lastCheckpoint) {
             try {
-              const reply = await chrome.runtime.sendMessage({type: "CW_PROGRESS", jobId: job.jobId, runId: job.runId, payload: checkpoint});
+              const reply = await chrome.runtime.sendMessage({type: "CW_PROGRESS", jobId: job.jobId, runId: job.runId, pageEpoch: performance.timeOrigin, payload: checkpoint});
               if (reply?.ok) lastCheckpoint = signature;
             } catch { /* The next stable pair can retry the latest full set. */ }
             if (job.cancelled) return;
@@ -341,15 +360,18 @@
         if (jdList) {
           batchWaits = result.rows === lastBatchSize ? batchWaits + 1 : 0;
           lastBatchSize = result.rows;
-          // Reveal each newly loaded batch once, then observe without repeatedly scrolling while it loads.
-          if (revealedBatches.get(root) !== result.rows) {
-            const viewportBottom = root === document.scrollingElement ? window.innerHeight
-              : root.getBoundingClientRect().top + root.clientTop + root.clientHeight;
-            const listEnd = root.scrollTop + jdList.getBoundingClientRect().bottom - viewportBottom + root.clientHeight / 4;
-            const bottom = root.scrollHeight - root.clientHeight;
-            const target = root === jdList ? bottom : Math.min(listEnd, bottom);
-            // The first batch can fit entirely in view until its layout expands.
-            if (advanceJd(target)) revealedBatches.set(root, result.rows);
+          const viewportBottom = root === document.scrollingElement ? window.innerHeight
+            : root.getBoundingClientRect().top + root.clientTop + root.clientHeight;
+          const listEnd = root.scrollTop + jdList.getBoundingClientRect().bottom - viewportBottom + root.clientHeight / 4;
+          const bottom = root.scrollHeight - root.clientHeight;
+          const target = root === jdList ? bottom : Math.min(listEnd, bottom);
+          const previous = revealedBatches.get(root);
+          // Rows can grow after being read. Follow the list end only when it leaves view again.
+          const endBelowView = root === jdList ? bottom - root.scrollTop > 4
+            : jdList.getBoundingClientRect().bottom > viewportBottom + 4;
+          if ((!previous || previous.rows !== result.rows || (endBelowView && target > previous.target + 4))
+              && advanceJd(target)) {
+            revealedBatches.set(root, {rows: result.rows, target});
           }
           if (batchWaits === 3) recordDiagnostic("waiting_more");
         } else if (!fullJdScan || !atBottom) {
@@ -386,6 +408,7 @@
         job.payload.errors = [coverageNote(), ...job.payload.errors].slice(0, 100);
       }
       if (job.payload.status === "adapter_unmatched" && globalThis.CartWatchEvidence) {
+        job.payload.noRowsObserved = maxObservedRows === 0 && !loadingAtEnd;
         evidence("adapter_unmatched", "structure", CartWatchEvidence.capture(document.body, adapter, job.platform, true), null);
       }
       job.payload.diagnostics = diagnostics;
@@ -406,7 +429,7 @@
       if (current?.runId !== message.runId || !current.earlyFinish || !validLocation(current.platform)) return false;
       current.payload ??= current.finishEarly?.();
       current.cancelled = true;
-      respond({payload: current.payload});
+      respond({payload: current.payload, pageEpoch: performance.timeOrigin});
       return false;
     }
     if (message?.type !== "CW_COLLECT") return false;

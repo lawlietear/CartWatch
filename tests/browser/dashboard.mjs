@@ -115,9 +115,9 @@ try{
   assert.equal(await page.locator('[data-view=review]').getAttribute('aria-pressed'),'true');
   await page.locator('#buying-desk').waitFor({state:'visible'});
   assert.equal(await page.locator('#desk-card').isVisible(),true);
-  await page.locator('[data-view=changes]').click();
-  assert.equal(await page.locator('[data-view=changes]').getAttribute('aria-pressed'),'true');
-  assert.equal(await page.locator('#change-count').textContent(),'1');
+  await page.locator('[data-view=all]').click();
+  assert.equal(await page.locator('[data-view=all]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#items > .item-row').count(),1);
   assert.equal(await page.locator('#watched').textContent(),'0');
   assert.equal(await page.locator('#targets').textContent(),'0');
   assert.equal(await page.locator('#missing').count(),1);
